@@ -3,10 +3,12 @@ export type Platform = typeof platforms[number];
 export type Language = 'de' | 'en';
 export const metrics = {
   views: ['Aufrufe', 'Views', 'flow'],
+  clicks: ['Klicks', 'Clicks', 'flow'],
   likes: ['Likes', 'Likes', 'flow'],
   comments: ['Kommentare', 'Comments', 'flow'],
   shares: ['Geteilt', 'Shares', 'flow'],
   followers: ['Follower', 'Followers', 'stock'],
+  subscribersGained: ['Neue Abos / Follows', 'New subscribers / followers', 'flow'],
   impressions: ['Impressionen', 'Impressions', 'flow'],
   reach: ['Reichweite', 'Reach', 'stock'],
   watchMinutes: ['Wiedergabezeit (Min.)', 'Watch time (min)', 'flow'],
@@ -40,20 +42,31 @@ export interface Content {
 }
 export interface Query {
   start: string; end: string; compareStart?: string; compareEnd?: string;
+  compareMode?: CompareMode;
   customerId?: string; platform?: Platform; accountId?: string;
   compareCustomerId?: string; comparePlatform?: Platform; compareAccountId?: string;
 }
+export const compareModes = ['previous','month','year','custom'] as const;
+export type CompareMode = typeof compareModes[number];
+export interface DailyAverage { value: number | null; days: number; expected: number }
 export interface Summary {
   value: number | null; previous: number | null; difference: number | null; change: number | null; currency: string;
   previousCurrency: string; previousCoverage: Summary['coverage'];
+  daily: DailyAverage | null; previousDaily: DailyAverage | null;
+  dailyDifference: number | null; dailyChange: number | null;
   limitation?: 'mixedCurrency' | 'nonAdditive';
   coverage: { observed: number; expected: number; missing: number; pending: number; restricted: number; unavailable: number };
   sources: Source[];
+}
+export interface MonthSummary {
+  start: string; end: string;
+  metrics: Record<Metric, {value:number | null; daily:DailyAverage | null; currency:string; complete:boolean}>;
 }
 export interface Analysis {
   query: Query; summary: Record<Metric, Summary>; series: Array<{ day: string } & Partial<Record<Metric, number | null>>>;
   accounts: Array<Account & { customer: string; views: Summary; likes: Summary; followers: Summary }>;
   byPlatform: Array<{ name: Platform; value: number | null; complete: boolean }>;
+  months: MonthSummary[];
 }
 export const catchupModes = ['archive', 'latest', 'all', 'review', 'skip'] as const;
 export type Catchup = typeof catchupModes[number];
@@ -64,6 +77,10 @@ export const dayOffset = (day: string, offset: number) => new Date(Date.parse(da
 export const today = () => new Date().toISOString().slice(0, 10);
 export const dashboardRange = (): Query => ({ start: dayOffset(today(), -30), end: dayOffset(today(), -1) });
 export const metricLabel = (metric: Metric, language: Language) => metrics[metric][language === 'de' ? 0 : 1];
+export function dailyBaseline(stat:Summary) {
+  const previous = stat.previousDaily;
+  return previous && previous.days === previous.expected && stat.currency === stat.previousCurrency ? previous.value : null;
+}
 export const sourceLabel = (source: Source, language: Language) => ({
   api:'API', demo:'Demo', import:'Import', manual:language === 'de' ? 'Manuell' : 'Manual',
 })[source];

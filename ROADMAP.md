@@ -8,6 +8,8 @@ Der erste lokale Stand enthält den Arbeitsablauf von Kundenprofilen und Import 
 
 Der Dateiimport unterstützt frei zuordenbare Spalten und sowohl Tageszeilen mit mehreren Kennzahlen als auch einzelne Messwertzeilen. Manuelle Berichte und Vorlagen können einen Vergleichszeitraum sowie einen eigenen Vergleichskunden, eine Vergleichsplattform oder einen Vergleichsaccount speichern. Das PDF zeigt die Abdeckung beider Zeiträume. Wiederkehrende Regeln verwenden ihre jeweilige Zeitzone und berücksichtigen die Zeitumstellung.
 
+Kundenprofile lassen sich mit Bestätigung und Aufräumen ihrer verknüpften Daten löschen. Dashboard und PDF vergleichen Tagesdurchschnitte über mehrere Kalendermonate, gegen den Vormonat oder dieselben Daten im Vorjahr. Berichte enthalten eine visuelle Übersicht und eine Vergleichstabelle.
+
 | Phase | Priorität und Umfang | Voraussetzung | Abnahme |
 |---|---|---|---|
 | **0 · Machbarkeitsproben** | Windows x64, SQLite, PDF-Rendering und den lokalen OAuth-Ablauf mit autorisiertem YouTube-Testkonto prüfen. Beispiel-Exporte und Zielmetriken sammeln. Lokale Optionen für Meta und TikTok je Produkt nachweisen. | Freigabe für Implementierungsproben, Zielrechner, Beispieldaten, berechtigte Testkonten für Live-Proben | Windows-Probe startet lokal, speichert Daten persistent und exportiert ein PDF. YouTube hat einen dokumentierten Nachweis für lokalen Login, Refresh, Datenzugriff und nutzbare Quoten oder einen konkreten Blocker. |

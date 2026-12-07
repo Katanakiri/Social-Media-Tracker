@@ -96,7 +96,6 @@ export function addObservations(db: DatabaseSync, rows: Observation[]) {
 }
 
 export function seedDemo(db: DatabaseSync) {
-  if (db.prepare("SELECT 1 FROM customers WHERE demo=1 AND workspace=?").get(workspace)) return;
   const catalog = [
     { client: 'Studio Nord', color: '#765ae8', platform: 'YouTube', handle: '@studionord', weight: 0.41 },
     { client: 'Studio Nord', color: '#765ae8', platform: 'Instagram', handle: '@studio.nord', weight: 0.27 },
@@ -104,30 +103,42 @@ export function seedDemo(db: DatabaseSync) {
     { client: 'Urban Collective', color: '#38af9a', platform: 'Facebook', handle: '@urbancollective', weight: 0.10 },
   ];
   const clients = new Map<string, string>();
-  const save = db.prepare('INSERT INTO observations VALUES (?,?,?,?,?,?,?)');
+  const save = db.prepare('INSERT OR IGNORE INTO observations VALUES (?,?,?,?,?,?,?)');
+  const existingDemo = !!db.prepare("SELECT 1 FROM customers WHERE demo=1 AND workspace=?").get(workspace);
   const end = dayOffset(today(), -1);
   transaction(db, () => {
     catalog.forEach((item, index) => {
-      const customer = clients.get(item.client) ?? randomUUID();
-      if (!clients.has(item.client)) {
-        clients.set(item.client, customer);
-        db.prepare('INSERT INTO customers VALUES (?,?,?,?,?,?,1)').run(customer, workspace, item.client, 'Demo', null, item.color);
+      let account: string;
+      if (existingDemo) {
+        const existing = db.prepare(`SELECT a.id FROM accounts a JOIN customers c ON c.id=a.customerId
+          WHERE a.demo=1 AND c.workspace=? AND a.platform=? AND a.handle=?`).get(workspace,item.platform,item.handle);
+        if (!existing) return;
+        account = String(existing.id);
+      } else {
+        const customer = clients.get(item.client) ?? randomUUID();
+        if (!clients.has(item.client)) {
+          clients.set(item.client, customer);
+          db.prepare('INSERT INTO customers VALUES (?,?,?,?,?,?,1)').run(customer, workspace, item.client, 'Demo', null, item.color);
+        }
+        account = randomUUID();
+        db.prepare('INSERT INTO accounts (id,customerId,platform,handle,demo) VALUES (?,?,?,?,1)')
+          .run(account, customer, item.platform, item.handle);
       }
-      const account = randomUUID();
-      db.prepare('INSERT INTO accounts (id,customerId,platform,handle,demo) VALUES (?,?,?,?,1)')
-        .run(account, customer, item.platform, item.handle);
-      for (let offset = -400; offset <= 0; offset++) {
+      for (let offset = -760; offset <= 0; offset++) {
         const elapsed = offset + 400;
         const day = dayOffset(end, offset);
         const wave = Math.sin(elapsed * 0.52) * 820 + Math.sin(elapsed * 0.23) * 1050 + Math.cos(elapsed * 1.94) * 350;
-        const views = Math.max(300, Math.round((1800 + elapsed * 16 + wave) * item.weight));
-        const values = { views, likes: Math.round(views * (0.069 + index * 0.007)), comments: Math.round(views * 0.018),
+        const trend = elapsed < 0 ? 1200 + 600 * Math.exp(elapsed/90) : 1800 + elapsed * 16;
+        const views = Math.max(120, Math.round((trend + wave) * item.weight));
+        const values = { views, clicks:Math.round(views*0.12), subscribersGained:Math.round(views*0.017),
+          likes: Math.round(views * (0.069 + index * 0.007)), comments: Math.round(views * 0.018),
           shares: Math.round(views * 0.024), followers: Math.round((56000 + elapsed * 112) * item.weight),
           impressions: Math.round(views * 1.75), watchMinutes: Math.round(views * 1.6) };
         for (const [key, value] of Object.entries(values)) {
           save.run(account, day, key, value, 'observed', '', 'demo');
         }
       }
+      if (existingDemo) return;
       const titles = ['Behind the scenes', 'A week in motion', 'The little things', 'New perspectives'];
       titles.forEach((title, post) => {
         const contentId = randomUUID();

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Cable, ChevronRight, CircleCheck, ExternalLink, Plus, RefreshCw, Settings2, Users, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, Cable, ChevronRight, CircleCheck, ExternalLink, Plus, RefreshCw, Settings2, Trash2, Users, X } from 'lucide-react';
 import { dayOffset, metricLabel, metrics, observationFields, platforms, statuses, today, type Account, type Content, type Customer, type ImportMapping, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
 import { api, Dialog, field, fileData, form, format, isSafeUrl, optionalNumber, PlatformIcon, useResource, type Translate } from './ui.tsx';
 
@@ -38,10 +38,13 @@ export function CustomerForm({customer,t,operate,close}:{customer?:Customer;t:Tr
   </form>;
 }
 
-export function CustomersPage({state,t,operate,search}:{state:State;t:Translate;operate:Operate;search:string}) {
+export function CustomersPage({state,t,operate,search,onDeleted}:{state:State;t:Translate;operate:Operate;search:string;
+    onDeleted:(id:string,accountIds:string[])=>void}) {
   const [edit,setEdit] = useState<Customer>();
   const [add,setAdd] = useState<string>();
   const [remove,setRemove] = useState<Account>();
+  const [deleteCustomer,setDeleteCustomer] = useState<Customer>();
+  const [deleting,setDeleting] = useState(false);
   const customers = state.customers.filter(customer => [customer.name,customer.group,...state.accounts.filter(account => account.customerId === customer.id)
     .map(account => account.handle+' '+account.platform)].join(' ').toLowerCase().includes(search.toLowerCase()));
   return <>
@@ -59,12 +62,36 @@ export function CustomersPage({state,t,operate,search}:{state:State;t:Translate;
               ? t('Verbunden','Connected') : t('Import','Import')}</span>
             <button className="icon-btn" type="button" title={t('Account entfernen','Remove account')} onClick={() => setRemove(account)}><X size={15}/></button></div>)}
             {!accounts.length && <p className="muted">{t('Noch keine Plattform-Accounts','No platform accounts yet')}</p>}</div>
-          <button className="button secondary" onClick={() => setAdd(customer.id)}><Plus size={16}/>{t('Account hinzufügen','Add account')}</button>
+          <div className="customer-actions">
+            <button className="button secondary" onClick={() => setAdd(customer.id)}><Plus size={16}/>{t('Account hinzufügen','Add account')}</button>
+            <button className="text-btn delete-customer" onClick={() => setDeleteCustomer(customer)}><Trash2 size={15}/>{t('Kunde löschen','Delete customer')}</button>
+          </div>
         </section>;
       })}
     </div>
     {!customers.length && <div className="panel empty"><Users size={30}/><h2>{t('Keine Kundenprofile','No customer profiles')}</h2><p>{t('Lege ein Kundenprofil an, um Plattform-Accounts zu bündeln.','Create a customer profile to organize platform accounts.')}</p></div>}
-    {edit && <Dialog title={t('Kunde bearbeiten','Edit customer')} onClose={() => setEdit(undefined)}><CustomerForm customer={edit} t={t} operate={operate} close={() => setEdit(undefined)}/></Dialog>}
+    {edit && <Dialog title={t('Kunde bearbeiten','Edit customer')} onClose={() => setEdit(undefined)}>
+      <CustomerForm customer={edit} t={t} operate={operate} close={() => setEdit(undefined)}/>
+      <button className="text-btn delete-customer edit-delete" onClick={() => {setDeleteCustomer(edit);setEdit(undefined);}}>
+        <Trash2 size={15}/>{t('Kunde löschen','Delete customer')}</button>
+    </Dialog>}
+    {deleteCustomer && <Dialog title={t('Kunde dauerhaft löschen','Permanently delete customer')} onClose={() => {if (!deleting) setDeleteCustomer(undefined);}}>
+      <p><strong>{deleteCustomer.name}</strong></p>
+      <p className="muted">{t('Verknüpfte Accounts, Messwerte, Zugangsdaten und kundenspezifische Zeitpläne werden dauerhaft gelöscht. Bereits erstellte PDFs bleiben im Archiv. Ausstehende automatische Sendungen werden gestoppt.',
+        'Linked accounts, observations, credentials and customer schedules are permanently deleted. Existing PDFs stay in the archive. Pending scheduled deliveries are stopped.')}</p>
+      <div className="inline">
+        <button className="button secondary" disabled={deleting} onClick={() => setDeleteCustomer(undefined)}>{t('Abbrechen','Cancel')}</button>
+        <button className="button danger" disabled={deleting} onClick={async () => {
+          const id = deleteCustomer.id;
+          setDeleting(true);
+          if (await operate(() => api('/customers/'+id,'DELETE'),t('Kunde gelöscht','Customer deleted'))) {
+            onDeleted(id,state.accounts.filter(account => account.customerId === id).map(account => account.id));
+            setDeleteCustomer(undefined);
+          }
+          setDeleting(false);
+        }}><Trash2 size={15}/>{t('Dauerhaft löschen','Delete permanently')}</button>
+      </div>
+    </Dialog>}
     {remove && <Dialog title={t('Account entfernen','Remove account')} onClose={() => setRemove(undefined)}>
       <p>{remove.platform} · {remove.handle}</p><p className="muted">{t('Messwerte, Inhalte und Zugangsdaten dieses Accounts werden gelöscht. Archivierte Berichte bleiben erhalten.','This deletes the account’s observations, content and credentials. Archived reports are retained.')}</p>
       <button className="button danger" onClick={async () => {

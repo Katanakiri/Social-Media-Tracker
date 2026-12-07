@@ -47,7 +47,7 @@ export async function makeApp(options: Options = {}) {
   const secrets = new SecretStore(db,options.database === ':memory:' ? undefined : options.key ?? join(data,'.key'));
   const connectors = new Connectors(db,secrets,port);
   const automation = new Automation(db,secrets,connectors,data);
-  if (options.demo && !db.prepare('SELECT 1 FROM customers LIMIT 1').get()) seedDemo(db);
+  if (options.demo && (!db.prepare('SELECT 1 FROM customers LIMIT 1').get() || db.prepare('SELECT 1 FROM customers WHERE demo=1 LIMIT 1').get())) seedDemo(db);
 
   app.addHook('onRequest', async (request,reply) => {
     const host = request.headers.host ?? '';
@@ -95,6 +95,21 @@ export async function makeApp(options: Options = {}) {
     if (!report) throw new ProviderError(404,'Report not found');
     return report;
   };
+  const validReport = (body:unknown) => {
+    const options = payload(reportOptions,body);
+    for (const [customerId,accountId,platform] of [
+      [options.customerId,options.accountId,options.platform],
+      [options.compareCustomerId,options.compareAccountId,options.comparePlatform],
+    ]) {
+      if (customerId) requireCustomer(customerId);
+      if (!accountId) continue;
+      const account = requireAccount(accountId);
+      if (customerId && account.customerId !== customerId || platform && account.platform !== platform) {
+        throw new ProviderError(400,'The selected account does not belong to the selected customer or platform');
+      }
+    }
+    return options;
+  };
 
   app.get('/api/health',async () => ({status:'ok'}));
   app.get('/api/state',async () => {
@@ -119,6 +134,23 @@ export async function makeApp(options: Options = {}) {
     requireCustomer(customerId);
     const value = payload(customerBody,request.body);
     db.prepare('UPDATE customers SET name=?,"group"=?,logo=?,color=? WHERE id=?').run(value.name,value.group,value.logo,value.color,customerId);
+    return {ok:true};
+  });
+  app.delete('/api/customers/:id',async request => {
+    const customer = requireCustomer(payload(identifier,request.params).id);
+    const accounts = accountList(db,{customerId:customer.id});
+    if (automation.isHandlingCustomer(customer.id) || accounts.some(account => connectors.isSyncing(account.id))) {
+      throw new ProviderError(409,'Wait until the customer’s current task finishes');
+    }
+    transaction(db,() => {
+      for (const account of accounts) secrets.remove('account:'+account.id);
+      db.prepare(`DELETE FROM deliveries WHERE status='queued'
+        AND reportId IN (SELECT reportId FROM jobs WHERE customerId=?)`).run(customer.id);
+      db.prepare(`UPDATE reports SET delivery='archived' WHERE workspace='local' AND delivery IN ('queued','review')
+        AND id IN (SELECT reportId FROM jobs WHERE customerId=?)`).run(customer.id);
+      db.prepare("DELETE FROM rules WHERE workspace='local' AND scope='customer' AND target=?").run(customer.id);
+      db.prepare("DELETE FROM customers WHERE workspace='local' AND id=?").run(customer.id);
+    });
     return {ok:true};
   });
   app.post('/api/demo',async () => { seedDemo(db); return {ok:true}; });
@@ -256,8 +288,8 @@ export async function makeApp(options: Options = {}) {
 
   app.get('/api/reports',async () => db.prepare("SELECT id,title,start,end,created,delivery FROM reports WHERE workspace='local' ORDER BY created DESC LIMIT 100").all());
   app.post('/api/reports/preview',async (request,reply) => reply.type('application/pdf')
-    .send(await makePdf(db,payload(reportOptions,request.body))));
-  app.post('/api/reports',async request => ({id:await archiveReport(db,payload(reportOptions,request.body))}));
+    .send(await makePdf(db,validReport(request.body))));
+  app.post('/api/reports',async request => ({id:await archiveReport(db,validReport(request.body))}));
   app.get('/api/reports/:id/pdf',async (request,reply) => {
     const report = requireReport(payload(identifier,request.params).id);
     return reply.header('Content-Disposition','inline; filename="report.pdf"').type('application/pdf').send(Buffer.from(report.pdf as Uint8Array));
@@ -276,7 +308,7 @@ export async function makeApp(options: Options = {}) {
   app.get('/api/templates',async () => db.prepare("SELECT * FROM templates WHERE workspace='local'").all()
     .map(row => ({...JSON.parse(String(row.payload)) as ReportOptions,id:row.id})));
   app.post('/api/templates',async request => {
-    const value = payload(reportOptions,request.body), templateId = randomUUID();
+    const value = validReport(request.body), templateId = randomUUID();
     db.prepare("INSERT INTO templates VALUES (?,'local',?)").run(templateId,JSON.stringify(value));
     return {id:templateId};
   });

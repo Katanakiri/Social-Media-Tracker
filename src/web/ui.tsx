@@ -22,15 +22,19 @@ export function PlatformIcon({platform}:{platform:Platform}) {
   return <span className="platform-icon" style={{color:colors[platform],background:colors[platform]+'1d'}}><Icon size={16}/></span>;
 }
 
-export function Change({stat,lang,t}:{stat?:Summary;lang:Language;t:Translate}) {
-  if (stat?.change == null) {
-    return stat?.difference == null ? <span className="missing-text">{t('Kein Vergleich','No comparison')}</span>
-      : <span className="change neutral">{stat.difference > 0 ? '+' : ''}{format(stat.difference,lang)}</span>;
+export function Change({stat,lang,t,perDay=false}:{stat?:Summary;lang:Language;t:Translate;perDay?:boolean}) {
+  const difference = perDay ? stat?.dailyDifference : stat?.difference;
+  const change = perDay ? stat?.dailyChange : stat?.change;
+  const prefix = perDay ? 'Ø ' : '';
+  if (change == null) {
+    return difference == null ? <span className="missing-text">{t('Kein Vergleich','No comparison')}</span>
+      : <span className="change neutral">{prefix}{difference > 0 ? '+' : ''}{format(difference,lang)}</span>;
   }
-  const up = stat.change >= 0;
+  const up = change >= 0;
   const Icon = up ? ArrowUpRight : ArrowDownRight;
-  return <span className={'change ' + (up ? 'up' : 'down')} title={t('Absolute Änderung: ','Absolute change: ') + format(stat.difference,lang)}>
-    <Icon size={13}/>{up ? '+' : ''}{format(stat.change,lang)}%</span>;
+  const label = perDay ? t('Änderung pro Tag','Change per day') : t('Absolute Änderung','Absolute change');
+  return <span className={'change ' + (up ? 'up' : 'down')} title={label+' · '+format(difference,lang)}>
+    <Icon size={13}/>{prefix}{up ? '+' : ''}{format(change,lang)}%</span>;
 }
 
 export function Coverage({stat,t}:{stat?:Summary;t:Translate}) {

@@ -72,7 +72,14 @@ function App() {
   const common = {state,lang:language,t,operate,query,version,search};
   function renderPage() {
     switch (page) {
-      case 'customers': return <CustomersPage state={state} t={t} search={search} operate={operate}/>;
+      case 'customers': return <CustomersPage state={state} t={t} search={search} operate={operate} onDeleted={(id,accountIds) => {
+        setQuery(previous => ({
+          ...previous,customerId:previous.customerId === id ? undefined : previous.customerId,
+          compareCustomerId:previous.compareCustomerId === id ? undefined : previous.compareCustomerId,
+          accountId:accountIds.includes(previous.accountId ?? '') ? undefined : previous.accountId,
+          compareAccountId:accountIds.includes(previous.compareAccountId ?? '') ? undefined : previous.compareAccountId,
+        }));
+      }}/>;
       case 'contents': return <ContentPage {...common} key={JSON.stringify([query,search])}/>;
       case 'reports': return <ReportsPage {...common}/>;
       case 'connections': return <ConnectionsPage {...common}/>;

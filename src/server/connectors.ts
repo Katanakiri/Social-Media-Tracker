@@ -106,7 +106,7 @@ async function youtube(accountId: string, asset: Asset, token: Token, start: str
   const data: SyncData = {observations:[],posts:[]};
   const auth = bearer(token.access_token);
   const known = {views:'views',likes:'likes',comments:'comments',shares:'shares',estimatedMinutesWatched:'watchMinutes',
-    averageViewPercentage:'retention',estimatedRevenue:'revenue'} as const;
+    averageViewPercentage:'retention',estimatedRevenue:'revenue',subscribersGained:'subscribersGained'} as const;
   type Response = {columnHeaders?: Array<{name: keyof typeof known | 'day'}>; rows?: Array<Array<number|string>>};
   const query = async (keys: string, currency = '') => {
     const {body} = await request<Response>(endpoint('https://youtubeanalytics.googleapis.com/v2/reports',{
@@ -128,7 +128,7 @@ async function youtube(accountId: string, asset: Asset, token: Token, start: str
       }
     }
   };
-  await query('views,likes,comments,shares,estimatedMinutesWatched,averageViewPercentage');
+  await query('views,likes,comments,shares,estimatedMinutesWatched,averageViewPercentage,subscribersGained');
   if (config.monetary) await query('estimatedRevenue','EUR');
   if (config.demographics) {
     try {

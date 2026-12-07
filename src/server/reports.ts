@@ -1,139 +1,269 @@
 import PDFDocument from 'pdfkit';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 import { accountList, analyze } from './analysis.ts';
-import { metricLabel, sourceLabel, type Customer, type Query, type ReportOptions } from '../shared/model.ts';
+import { dailyBaseline, metricLabel, metrics, sourceLabel, type Analysis, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
+import { periodDays } from '../shared/periods.ts';
 
-const chartColors = ['#7657e8','#39b9aa','#f1a250','#ee76ac','#4f7cef','#9a7ba6'];
+const ink = '#18243b';
+const muted = '#4c5d76';
+const pale = '#f2f5fa';
+const line = '#e0e6f0';
+const chartColors = ['#7155db','#239b90','#e7923e','#d95684','#4a78dd','#86699f','#3683a0','#8c784a','#d26b55'];
+const resolveFont = createRequire(import.meta.url).resolve;
+const regularFont = resolveFont('@fontsource/inter/files/inter-latin-400-normal.woff');
+const boldFont = resolveFont('@fontsource/inter/files/inter-latin-700-normal.woff');
+type Doc = InstanceType<typeof PDFDocument>;
+type Translate = (de:string,en:string)=>string;
+type NumberFormats = {number:Intl.NumberFormat;compact:Intl.NumberFormat};
 
-export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise<Buffer> {
-  const analysis = analyze(db, options);
-  const customer = options.customerId ? db.prepare("SELECT * FROM customers WHERE workspace='local' AND id=?").get(options.customerId) as unknown as Customer | undefined : undefined;
-  const de = options.language === 'de';
-  const t = (german: string, english: string) => de ? german : english;
-  const number = new Intl.NumberFormat(de ? 'de-DE' : 'en-US', { maximumFractionDigits: 2 });
-  const date = new Intl.DateTimeFormat(de ? 'de-DE' : 'en-US', { timeZone:'UTC', month:'short', day:'numeric' });
-  const scopeName = (scope: Partial<Query>) => {
-    const accounts = scope.accountId ? accountList(db,scope) : [];
-    if (accounts.length) {
-      const {customer,platform,handle} = accounts[0];
-      return [customer,platform,handle].join(' / ');
-    }
-    if (scope.accountId) return t('Kein Account in der Auswahl','No account in selection');
-    const client = scope.customerId ? db.prepare("SELECT name FROM customers WHERE workspace='local' AND id=?").get(scope.customerId) : undefined;
-    if (scope.customerId && !client) return t('Kein Kunde in der Auswahl','No customer in selection');
-    return [client?.name,scope.platform].filter(Boolean).join(' / ') || t('Alle Kunden','All customers');
-  };
-  const primaryName = scopeName(options);
-  const compareName = options.compareCustomerId || options.comparePlatform || options.compareAccountId
-    ? scopeName({customerId:options.compareCustomerId,platform:options.comparePlatform,accountId:options.compareAccountId}) : primaryName;
-  const doc = new PDFDocument({ size: 'A4', margin: 45, info: { Title: options.title, Creator: 'Social Media Tracker' } });
-  const pieces: Buffer[] = [];
-  const buffer = new Promise<Buffer>((resolve,reject) => {
-    doc.on('data', chunk => pieces.push(chunk));
-    doc.on('end', () => resolve(Buffer.concat(pieces)));
-    doc.on('error', reject);
-  });
-  const width = doc.page.width - 90;
-  doc.rect(0,0,doc.page.width,9).fill(options.color);
-  if (customer?.logo) {
-    try { doc.image(Buffer.from(customer.logo.split(',')[1],'base64'), doc.page.width - 100, 34, {fit:[55,40]}); }
-    catch { /* Older imports may contain an image unsupported by PDFKit. */ }
+function text(doc:Doc, content:string, x:number, y:number, width:number, options: {
+  size?:number; color?:string; bold?:boolean; height?:number; align?:'left'|'right'|'center';
+} = {}) {
+  doc.font(options.bold ? 'Inter bold' : 'Inter').fontSize(options.size ?? 10).fillColor(options.color ?? ink)
+    .text(content,x,y,{width,height:options.height ?? 14,align:options.align,ellipsis:true});
+}
+
+function scopeName(db:DatabaseSync, scope:Partial<Query>, t:Translate) {
+  if (scope.accountId) {
+    const [account] = accountList(db,scope);
+    return account ? [account.customer,account.platform,account.handle].join(' / ') : t('Kein Account in der Auswahl','No account in selection');
   }
-  doc.font('Helvetica-Bold').fillColor(options.color).fontSize(10).text('SOCIAL MEDIA TRACKER');
-  doc.moveDown().fontSize(25).fillColor('#202039').text(options.title,{width:width-60});
-  doc.moveDown(0.35).font('Helvetica').fontSize(10).fillColor('#55546f')
-    .text(primaryName + '   |   ' + options.start + '  -  ' + options.end);
-  doc.text(t('Vergleich','Comparison') + ': ' + compareName + '   |   ' + analysis.query.compareStart + '  -  ' + analysis.query.compareEnd);
-  doc.text(t('Erstellt','Generated') + ': ' + new Date().toISOString());
-  doc.moveDown();
-  for (const metric of options.metrics) {
-    const stat = analysis.summary[metric];
-    if (doc.y > doc.page.height - 105) doc.addPage();
-    doc.font('Helvetica-Bold').fontSize(11).fillColor('#25243e').text(metricLabel(metric,options.language) + ':  '
-      + (stat.value === null ? t('Nicht verfügbar','Unavailable') : number.format(stat.value) + (stat.currency ? ' ' + stat.currency : metric === 'engagement' ? '%' : '')));
-    const { observed, expected, missing, pending, restricted, unavailable } = stat.coverage;
-    const label = t('Abdeckung','Coverage');
-    const changes = stat.difference === null ? '   |   ' + t('Keine belastbare Änderung','No reliable change') : '   |   ' + t('Änderung','Change') + ': ' + number.format(stat.difference)
-      + (stat.change === null ? '' : ' (' + number.format(stat.change) + '%)');
-    const previous = stat.previous === null ? t('Nicht verfügbar','Unavailable') : number.format(stat.previous)
-      + (stat.previousCurrency ? ' ' + stat.previousCurrency : metric === 'engagement' ? '%' : '');
-    doc.font('Helvetica').fontSize(9).fillColor('#535370').text(label + ': ' + observed + '/' + expected);
-    doc.text(t('Vergleichswert','Comparison value') + ': ' + previous + ' (' + label + ' '
-      + stat.previousCoverage.observed + '/' + stat.previousCoverage.expected + ')' + changes);
-    const gaps = [[missing,t('fehlend','missing')],[pending,t('ausstehend','pending')],
-      [restricted,t('eingeschränkt','restricted')],[unavailable,t('nicht verfügbar','unavailable')]].filter(([value]) => !!value);
-    if (gaps.length) doc.text(gaps.map(([value, name]) => value + ' ' + name).join('   |   '));
-    if (stat.limitation) doc.text(stat.limitation === 'mixedCurrency' ? t('Mehrere Währungen','Multiple currencies') : t('Keine Gesamtsumme','No combined total'));
-    if (stat.sources.length) doc.text(t('Quellen','Sources') + ': ' + stat.sources.map(source => sourceLabel(source,options.language)).join(', '));
-    doc.moveDown(options.layout === 'compact' ? 0.3 : 0.8);
-  }
-  if (doc.y > doc.page.height - 235) doc.addPage();
-  const key = options.chart === 'donut' ? 'views' : options.metrics[0];
-  doc.font('Helvetica-Bold').fontSize(11).fillColor('#25243e').text(metricLabel(key, options.language));
-  const top = doc.y + 12;
-  const height = 125;
+  const customer = scope.customerId ? db.prepare("SELECT name FROM customers WHERE workspace='local' AND id=?").get(scope.customerId) : undefined;
+  if (scope.customerId && !customer) return t('Kein Kunde in der Auswahl','No customer in selection');
+  return [customer?.name,scope.platform].filter(Boolean).join(' / ') || t('Alle Kunden','All customers');
+}
+
+function metricValue(value:number | null, metric:Metric, currency:string, number:Intl.NumberFormat) {
+  return value == null ? '—' : number.format(value) + (currency ? ' '+currency : metric === 'engagement' ? '%' : '');
+}
+
+function delta(value:number | null, number:Intl.NumberFormat, suffix:string = '') {
+  return value == null ? '—' : (value > 0 ? '+' : '') + number.format(value) + suffix;
+}
+
+function reportFooter(doc:Doc, page:number, generated:string, t:Translate) {
+  const y = doc.page.height-54;
+  doc.moveTo(42,y).lineTo(doc.page.width-42,y).lineWidth(0.7).strokeColor(line).stroke();
+  text(doc,'Social Media Tracker  /  '+t('Erstellt','Generated')+' '+generated,42,y+10,420,{size:8,color:muted});
+  text(doc,String(page).padStart(2,'0'),doc.page.width-83,y+10,40,{size:9,color:muted,align:'right'});
+}
+
+function chart(doc:Doc, analysis:Analysis, options:ReportOptions, t:Translate, formats:NumberFormats, x:number,y:number,width:number) {
+  const monthly = periodDays(options.start,options.end) > 62;
+  const selectedMetric = options.metrics.find(metric => monthly
+    ? analysis.summary[metric].limitation !== 'mixedCurrency'
+      && analysis.months.some(month => month.metrics[metric].complete && month.metrics[metric].value != null)
+    : analysis.series.some(point => point[metric] != null)) ?? options.metrics[0];
+  const metric = options.chart === 'donut' ? 'views' : selectedMetric;
+  const caption = options.chart === 'donut' ? t('Aufrufe je Plattform','Views by platform') : metricLabel(metric,options.language)
+    + (monthly && metrics[metric][2] === 'flow' ? t('  /  Tagesdurchschnitt je Monat','  /  Daily average by month') : '');
+  text(doc,t('Entwicklung','Performance'),x,y,width,{size:17,bold:true,height:23});
+  text(doc,caption,x,y+25,width,{size:9,color:muted});
+  const top = y+51;
+
   if (options.chart === 'donut') {
     const available = analysis.byPlatform.filter(item => item.complete && item.value !== null);
     const total = available.reduce((sum,item) => sum + item.value!,0);
-    if (total && available.length === analysis.byPlatform.length) {
-      let angle = -Math.PI / 2;
-      available.forEach((item,index) => {
-        const color = chartColors[index % chartColors.length];
-        const span = item.value! / total * Math.PI * 2;
-        if (span > 0) {
-          const points = Math.max(2,Math.ceil(span * 20));
-          doc.moveTo(110,top+58);
-          for (let step=0; step<=points; step++) {
-            const arc = angle + span * step / points;
-            doc.lineTo(110+54*Math.cos(arc),top+58+54*Math.sin(arc));
-          }
-          doc.closePath().fill(color);
-        }
-        angle += span;
-        doc.circle(190, top+8+index*14, 3).fill(color);
-        doc.font('Helvetica').fontSize(9).fillColor('#25243e').text(item.name + '   ' + number.format(item.value!), 202, top+3+index*14);
-      });
-      doc.circle(110,top+58,30).fill('#ffffff');
-    } else doc.font('Helvetica').fontSize(9).text(t('Keine vollständigen Anteile verfügbar','Complete shares unavailable'));
-  } else {
-    const values = analysis.series.map(point => point[key] ?? null);
-    if (!values.some(value => value !== null)) {
-      doc.font('Helvetica').fontSize(9).text(t('Keine vollständigen Tageswerte im Zeitraum','No complete daily values in this range'));
-    } else {
-      const left = 95, right = 45+width;
-      const max = Math.max(...values.map(value => value ?? 0));
-      const step = (right-left) / values.length;
-      const position = (index:number) => left + step * (index+0.5);
-      for (const fraction of max > 0 ? [0,0.5,1] : [0]) {
-        const y = top+height-fraction*height;
-        doc.moveTo(left,y).lineTo(right,y).lineWidth(0.5).strokeColor('#cdd0dc').stroke();
-        doc.font('Helvetica').fontSize(8).fillColor('#535370').text(number.format(max*fraction),45,y-4,{width:44,align:'right',lineBreak:false});
-      }
-      let previous: [number,number] | undefined;
-      values.forEach((value,index) => {
-        if (value === null) { previous = undefined; return; }
-        const x = position(index);
-        const h = max ? value/max*height : 0;
-        if (options.chart === 'bar') {
-          const bar = Math.min(step*0.72,35);
-          doc.rect(x-bar/2,top+height-h,bar,Math.max(h,0.6)).fill(options.color);
-        } else {
-          const y = top+height-h;
-          if (previous) doc.moveTo(...previous).lineTo(x,y).lineWidth(1.7).strokeColor(options.color).stroke();
-          doc.circle(x,y,Math.min(2,step/3)).fill(options.color);
-          previous = [x,y];
-        }
-      });
-      for (const index of new Set([0,Math.floor(values.length/2),values.length-1])) {
-        doc.font('Helvetica').fontSize(8).fillColor('#535370').text(date.format(new Date(analysis.series[index].day)),
-          Math.max(left-16,Math.min(position(index)-35,right-70)),top+height+6,{width:70,align:'center',lineBreak:false});
-      }
+    if (!total || available.length !== analysis.byPlatform.length) {
+      text(doc,t('Keine vollständigen Anteile im Zeitraum verfügbar','No complete shares available for this period'),x,top+30,width,{color:muted});
+      return;
     }
+    const cx = x+105, cy = top+62, radius = 58;
+    let angle = -Math.PI/2;
+    available.forEach((item,index) => {
+      const color = chartColors[index];
+      const span = item.value!/total*Math.PI*2;
+      if (span > 0) {
+        const points = Math.max(2,Math.ceil(span*20));
+        doc.moveTo(cx,cy);
+        for (let step=0; step<=points; step++) {
+          const arc = angle+span*step/points;
+          doc.lineTo(cx+radius*Math.cos(arc),cy+radius*Math.sin(arc));
+        }
+        doc.closePath().fill(color);
+      }
+      angle += span;
+      const row = top+index*14;
+      doc.circle(x+210,row+4,3).fill(color);
+      text(doc,item.name,x+221,row,145,{size:8});
+      text(doc,formats.number.format(item.value!/total*100)+'%',x+366,row,width-366,{size:8,align:'right',bold:true});
+    });
+    doc.circle(cx,cy,34).fill('#ffffff');
+    text(doc,formats.compact.format(total),cx-31,cy-7,62,{size:12,bold:true,align:'center'});
+    return;
   }
-  doc.font('Helvetica').fontSize(8).fillColor('#55546f').text(
-    t('Lücken bleiben leer. Plattformen können Aufrufe unterschiedlich zählen.','Gaps are left blank. Platforms may count views differently.'),
-    45,top+height+24,{width});
+  const points = monthly ? analysis.months.map(month => {
+    const stat = month.metrics[metric];
+    return {day:month.start,value:stat.complete && analysis.summary[metric].limitation !== 'mixedCurrency'
+      ? (stat.daily ? stat.daily.value : stat.value) : null};
+  }) : analysis.series.map(point => ({day:point.day,value:point[metric] ?? null}));
+  if (!points.some(point => point.value != null)) {
+    text(doc,t('Keine vollständig erfassten Werte für dieses Diagramm','No fully covered values for this chart'),x,top+30,width,{color:muted});
+    return;
+  }
+
+  const height = 115, left = x+48, right = x+width-9;
+  const baseline = dailyBaseline(analysis.summary[metric]);
+  const peak = Math.max(1,baseline ?? 0,...points.map(point => point.value ?? 0));
+  const step = (right-left)/points.length;
+  const position = (index:number) => left + step*(index+0.5);
+  for (const fraction of [0,0.5,1]) {
+    const tickY = top+height*(1-fraction);
+    doc.moveTo(left,tickY).lineTo(right,tickY).lineWidth(0.6).strokeColor(line).stroke();
+    text(doc,formats.compact.format(peak*fraction),x,tickY-5,41,{size:8,color:muted,align:'right'});
+  }
+  if (baseline !== null) {
+    const level = top+height*(1-baseline/peak);
+    doc.moveTo(left,level).lineTo(right,level).lineWidth(1).dash(4,{space:3}).strokeColor('#677998').stroke().undash();
+    text(doc,t('Vergleich Ø / Tag','Comparison avg / day'),x+width-165,y+25,165,{size:8,color:muted,align:'right'});
+  }
+  let previous: [number,number] | undefined;
+  points.forEach(({value},index) => {
+    if (value === null) { previous = undefined; return; }
+    const px = position(index), h = value/peak*height;
+    if (options.chart === 'bar') {
+      const bar = Math.min(step*0.68,42);
+      doc.rect(px-bar/2,top+height-h,bar,Math.max(h,0.7)).fill(options.color);
+    } else {
+      const py = top+height-h;
+      if (previous) doc.moveTo(...previous).lineTo(px,py).lineWidth(2).strokeColor(options.color).stroke();
+      doc.circle(px,py,Math.min(3,step/3)).fill(options.color);
+      previous = [px,py];
+    }
+  });
+  const locale = options.language === 'de' ? 'de-DE' : 'en-US';
+  const date = new Intl.DateTimeFormat(locale,monthly ? {month:'short',year:'2-digit',timeZone:'UTC'}
+    : {day:'numeric',month:'short',timeZone:'UTC'});
+  const marks = new Set(Array.from({length:Math.min(5,points.length)},(_,i) =>
+    Math.round(i*(points.length-1)/Math.max(1,Math.min(5,points.length)-1))));
+  for (const index of marks) {
+    text(doc,date.format(new Date(points[index].day)),Math.min(position(index)-31,right-55),top+height+7,62,{size:8,color:muted,align:'center'});
+  }
+}
+
+function gapText(stat:Summary, t:Translate) {
+  const {missing,pending,restricted,unavailable} = stat.coverage;
+  const gaps: Array<[number,string]> = [[missing,t('fehlend','missing')],[pending,t('ausstehend','pending')],
+    [restricted,t('eingeschränkt','restricted')],[unavailable,t('nicht verfügbar','unavailable')]];
+  return gaps.filter(([count]) => count).map(([count,label]) => count+' '+label).join('  ·  ');
+}
+
+export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise<Buffer> {
+  const analysis = analyze(db,options);
+  const t:Translate = (de,en) => options.language === 'de' ? de : en;
+  const locale = options.language === 'de' ? 'de-DE' : 'en-US';
+  const formats = {number:new Intl.NumberFormat(locale,{maximumFractionDigits:2}),
+    compact:new Intl.NumberFormat(locale,{notation:'compact',maximumFractionDigits:1})};
+  const {number} = formats;
+  const now = new Date();
+  const generated = now.toISOString().slice(0,10);
+  const primaryName = scopeName(db,options,t);
+  const compareName = options.compareCustomerId || options.comparePlatform || options.compareAccountId
+    ? scopeName(db,{customerId:options.compareCustomerId,platform:options.comparePlatform,accountId:options.compareAccountId},t) : primaryName;
+  const customerId = options.customerId || (options.accountId ? analysis.accounts[0]?.customerId : undefined);
+  const customer = customerId ? db.prepare("SELECT logo FROM customers WHERE workspace='local' AND id=?").get(customerId) as Pick<Customer,'logo'> | undefined : undefined;
+  const doc = new PDFDocument({size:'A4',margin:0,info:{Title:options.title,Creator:'Social Media Tracker'}});
+  doc.registerFont('Inter',regularFont).registerFont('Inter bold',boldFont);
+  const pieces:Buffer[] = [];
+  const buffer = new Promise<Buffer>((resolve,reject) => {
+    doc.on('data',chunk => pieces.push(chunk));
+    doc.on('end',() => resolve(Buffer.concat(pieces)));
+    doc.on('error',reject);
+  });
+  const x = 42, width = doc.page.width-2*x;
+  const compact = options.layout === 'compact', headerHeight = compact ? 177 : 190;
+  doc.rect(0,0,doc.page.width,headerHeight).fill(ink);
+  doc.rect(0,0,doc.page.width,6).fill(options.color);
+  text(doc,'SOCIAL MEDIA REPORT',x,25,400,{size:10,bold:true,color:'#b5c5df'});
+  text(doc,options.title,x,46,customer?.logo ? width-85 : width,{size:28,bold:true,color:'#ffffff',height:69});
+  if (customer?.logo) {
+    doc.roundedRect(doc.page.width-103,24,61,51,8).fill('#ffffff');
+    try { doc.image(Buffer.from(customer.logo.split(',')[1],'base64'),doc.page.width-97,29,{fit:[49,41],align:'center',valign:'center'}); }
+    catch { /* Older customer images may not be readable by the renderer. */ }
+  }
+  const sectionWidth = width/2-12;
+  text(doc,t('AUSGEWÄHLTER ZEITRAUM','SELECTED PERIOD'),x,118,sectionWidth,{size:8,color:'#aebdd6',bold:true});
+  text(doc,primaryName,x,131,sectionWidth,{size:10,color:'#ffffff',bold:true});
+  text(doc,options.start+'  –  '+options.end,x,148,sectionWidth,{size:10,color:'#dbe3f1'});
+  const compareX = x+width/2+12;
+  text(doc,t('VERGLEICHSZEITRAUM','COMPARISON PERIOD'),compareX,118,sectionWidth,{size:8,color:'#aebdd6',bold:true});
+  text(doc,compareName,compareX,131,sectionWidth,{size:10,color:'#ffffff',bold:true});
+  text(doc,analysis.query.compareStart+'  –  '+analysis.query.compareEnd,compareX,148,sectionWidth,{size:10,color:'#dbe3f1'});
+
+  text(doc,t('Kennzahlen auf einen Blick','Key metrics at a glance'),x,headerHeight+21,width,{size:17,bold:true,height:23});
+  const cards = options.metrics.slice(0,compact ? 4 : 6);
+  const spacing = 12, cardWidth = (width-spacing)/2, cardHeight = compact ? 73 : 83;
+  const cardsY = headerHeight+54;
+  cards.forEach((metric,index) => {
+    const stat = analysis.summary[metric], left = x+(index%2)*(cardWidth+spacing), top = cardsY+Math.floor(index/2)*(cardHeight+spacing);
+    doc.roundedRect(left,top,cardWidth,cardHeight,8).fill(pale);
+    doc.rect(left+12,top+13,4,11).fill(options.color);
+    const change = stat.daily ? stat.dailyChange : stat.change;
+    const badgeWidth = change == null ? 0 : 79;
+    text(doc,metricLabel(metric,options.language),left+22,top+12,cardWidth-34-badgeWidth,{size:10,bold:true,color:muted});
+    if (change != null) {
+      const badge = left+cardWidth-badgeWidth;
+      doc.roundedRect(badge,top+10,badgeWidth-11,18,5).fill(change < 0 ? '#fbe6eb' : '#dcf1e8');
+      text(doc,(stat.daily ? 'Ø ' : '')+delta(change,number,'%'),badge+2,top+14,badgeWidth-15,
+        {size:8,bold:true,align:'center',color:change < 0 ? '#a92c4c' : '#11724f'});
+    }
+    text(doc,metricValue(stat.value,metric,stat.currency,number),left+12,top+27,cardWidth-24,{size:20,bold:true,height:24});
+    const average = stat.daily?.value != null
+      ? 'Ø '+metricValue(stat.daily.value,metric,stat.currency,number)+t(' / Tag',' / day') : '';
+    const coverage = stat.coverage.expected > 0
+      ? stat.coverage.observed+'/'+stat.coverage.expected+' '+t('erfasst','covered') : t('Keine Daten','No data');
+    text(doc,[average,coverage].filter(Boolean).join('  ·  '),left+12,top+56,cardWidth-24,{size:8,color:muted});
+  });
+  const chartY = cardsY + Math.ceil(cards.length/2)*(cardHeight+spacing)+12;
+  chart(doc,analysis,options,t,formats,x,chartY,width);
+  text(doc,t('Lücken bleiben im Diagramm leer. Plattformen können Metriken unterschiedlich zählen.',
+    'Chart gaps are left blank. Platforms may count metrics differently.'),x,752,width,{size:8,color:muted});
+  reportFooter(doc,1,generated,t);
+
+  const entries = options.metrics;
+  const perPage = compact ? 10 : 9;
+  for (let start=0; start<entries.length; start+=perPage) {
+    doc.addPage();
+    doc.rect(0,0,doc.page.width,6).fill(options.color);
+    text(doc,t('Vergleich im Detail','Comparison details'),x,39,width,{size:24,bold:true,height:33});
+    text(doc,t('Tagesdurchschnitte basieren auf vollständig erfassten Tagen. Änderungen erfordern vollständige Zeiträume.',
+      'Daily averages use fully covered days. Changes require complete periods.'),x,78,width,{size:9,color:muted,height:25});
+    const columns = [x+9,x+145,x+274,x+408];
+    doc.roundedRect(x,109,width,30,6).fill(ink);
+    [t('Kennzahl','Metric'),t('Zeitraum','Selected period'),t('Vergleich','Comparison'),t('Änderung','Change')].forEach((label,index) =>
+      text(doc,label,columns[index],119,index === 3 ? 92 : 120,{size:8,bold:true,color:'#ffffff'}));
+    entries.slice(start,start+perPage).forEach((metric,index) => {
+      const stat = analysis.summary[metric], stride = compact ? 59 : 64, top = 140 + index*stride;
+      if (index%2 === 0) doc.rect(x,top,width,stride).fill(pale);
+      const showDaily = stat.daily !== null;
+      const describe = (daily:Summary['daily'], currency:string) => daily && 'Ø '
+        + metricValue(daily.value,metric,currency,number)+t(' / Tag',' / day')+'  ·  '+daily.days+'/'+daily.expected+' '+t('Tage','days');
+      const coverage = (observed:number,expected:number) => t('Abdeckung','Coverage')+' '+observed+'/'+expected;
+      text(doc,metricLabel(metric,options.language),columns[0],top+7,129,{size:9,bold:true,height:24});
+      const sources = stat.sources.map(source => sourceLabel(source,options.language)).join(', ');
+      if (sources) text(doc,sources,columns[0],top+31,125,{size:7,color:muted});
+      text(doc,metricValue(stat.value,metric,stat.currency,number),columns[1],top+7,121,{size:11,bold:true});
+      text(doc,metricValue(stat.previous,metric,stat.previousCurrency,number),columns[2],top+7,123,{size:11,bold:true});
+      text(doc,coverage(stat.coverage.observed,stat.coverage.expected),columns[1],top+23,121,{size:8,color:muted});
+      text(doc,coverage(stat.previousCoverage.observed,stat.previousCoverage.expected),columns[2],top+23,123,{size:8,color:muted});
+      if (showDaily) {
+        text(doc,describe(stat.daily,stat.currency) ?? '',columns[1],top+36,123,{size:7.5,color:muted});
+        text(doc,describe(stat.previousDaily,stat.previousCurrency) ?? '',columns[2],top+36,125,{size:7.5,color:muted});
+      }
+      const difference = showDaily ? stat.dailyDifference : stat.difference;
+      const change = showDaily ? stat.dailyChange : stat.change;
+      text(doc,delta(difference,number,difference != null && showDaily ? t(' / Tag',' / day') : ''),columns[3],top+7,90,
+        {size:10,bold:true,color:difference == null ? muted : difference < 0 ? '#a92c4c' : '#11724f'});
+      if (change != null) text(doc,delta(change,number,'%'),columns[3],top+23,90,{size:8,color:muted});
+      const gaps = gapText(stat,t);
+      const limitation = stat.limitation === 'mixedCurrency' ? t('Mehrere Währungen','Multiple currencies')
+        : stat.limitation === 'nonAdditive' ? t('Keine Gesamtsumme','No combined total') : '';
+      if (gaps || limitation) text(doc,[gaps,limitation].filter(Boolean).join('  ·  '),columns[1],top+49,353,{size:7,color:muted});
+    });
+    reportFooter(doc,2+Math.floor(start/perPage),generated,t);
+  }
   doc.end();
   return buffer;
 }

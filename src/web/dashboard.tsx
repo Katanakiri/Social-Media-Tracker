@@ -1,29 +1,24 @@
 import { useState } from 'react';
-import { Activity, ArrowDownToLine, ArrowRight, BarChart3, CalendarDays, ChevronDown, Eye, Heart, MessageSquare, Settings2, Share2, Users, ChartNoAxesCombined, CircleHelp } from 'lucide-react';
-import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, Pie, PieChart, Cell } from 'recharts';
-import { dashboardRange, dayOffset, defaults, metricLabel, metrics, platforms, sourceLabel, today, type Analysis, type Chart, type Customer, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
+import { Activity, ArrowDownToLine, ArrowRight, BarChart3, CalendarDays, ChevronDown, Eye, Heart, MessageSquare, MousePointer2, Settings2, Share2, UserPlus, Users, ChartNoAxesCombined, CircleHelp } from 'lucide-react';
+import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, Pie, PieChart, Cell, ReferenceLine } from 'recharts';
+import { dailyBaseline, dashboardRange, dayOffset, defaults, metricLabel, metrics, platforms, sourceLabel, today, type Analysis, type Chart, type CompareMode, type Customer, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
+import { calendarPreset, comparisonMode, periodDays } from '../shared/periods.ts';
 import { amount, Change, colors, Coverage, Dialog, format, PlatformIcon, shortDate, useResource, type Translate } from './ui.tsx';
+import { CalendarMonths, ComparisonFields, ComparisonOptions, PeriodFields, comparisonFields } from './periods.tsx';
 
-const kpiIcons = {views:Eye,likes:Heart,comments:MessageSquare,shares:Share2,followers:Users,impressions:BarChart3,
+const kpiIcons = {views:Eye,clicks:MousePointer2,subscribersGained:UserPlus,likes:Heart,comments:MessageSquare,shares:Share2,followers:Users,impressions:BarChart3,
   reach:Users,watchMinutes:Activity,retention:Activity,revenue:ChartNoAxesCombined,engagement:Heart};
 
 export function FilterBar({query,setQuery,customers,accounts,lang,t}:{query:Query;setQuery:(query:Query)=>void;customers:Customer[];
     accounts:Array<{id:string;customerId:string;handle:string;platform:Platform}>;lang:Language;t:Translate}) {
-  const [open,setOpen] = useState(false);
+  const [open,setOpen] = useState<'dates'|'compare'>();
   const end = dayOffset(today(),-1);
   function preset(value:string) {
-    if (value === 'custom') { setOpen(true); return; }
-    if (value === 'default') { setQuery({...query,...dashboardRange(),compareStart:undefined,compareEnd:undefined}); return; }
-    if (value === 'month' || value === 'year') {
-      const now = today(), bound = (year: number, month: number) => new Date(Date.UTC(year,month,1)).toISOString().slice(0,10);
-      const y = Number(now.slice(0,4)), m = Number(now.slice(5,7)) - 1;
-      const start = value === 'month' ? bound(y,m-1) : bound(y-1,0);
-      const stop = dayOffset(value === 'month' ? bound(y,m) : bound(y,0),-1);
-      const compareStart = value === 'month' ? bound(y,m-2) : bound(y-2,0);
-      setQuery({...query,start,end:stop,compareStart,compareEnd:dayOffset(start,-1)});
-      return;
-    }
-    setQuery({...query,start:dayOffset(end,1-Number(value)),end,compareStart:undefined,compareEnd:undefined});
+    if (value === 'custom') { setOpen('dates'); return; }
+    const next = value.endsWith('m') || value === 'lastYear' ? calendarPreset(value)
+      : value === 'default' ? dashboardRange() : {start:dayOffset(end,1-Number(value)),end};
+    setQuery({...query,...next,compareMode:comparisonMode(query) === 'custom' ? 'previous' : comparisonMode(query),
+      compareStart:undefined,compareEnd:undefined});
   }
   return <div className="filters">
     <label className="select-shell"><Users size={15}/><select aria-label={t('Kunde','Customer')} value={query.customerId ?? ''} onChange={event => setQuery({...query,customerId:event.target.value || undefined,accountId:undefined})}>
@@ -39,24 +34,27 @@ export function FilterBar({query,setQuery,customers,accounts,lang,t}:{query:Quer
       <option value="" disabled>{shortDate(query.start,lang)} – {shortDate(query.end,lang)}</option>
       <option value="1">{t('Letzter Tag','Last day')}</option><option value="2">{t('Letzte 2 Tage','Last 2 days')}</option>
       <option value="7">{t('Letzte 7 Tage','Last 7 days')}</option><option value="default">{t('Letzte 30 Tage','Last 30 days')}</option>
-      <option value="90">{t('Letzte 90 Tage','Last 90 days')}</option><option value="month">{t('Letzter Monat','Last month')}</option>
-      <option value="year">{t('Letztes Jahr','Last year')}</option><option value="custom">{t('Benutzerdefiniert','Custom dates')}</option>
+      <option value="90">{t('Letzte 90 Tage','Last 90 days')}</option><CalendarMonths t={t}/>
+      <option value="custom">{t('Benutzerdefiniert','Custom dates')}</option>
     </select><ChevronDown size={13}/></label>
-    {open && <Dialog title={t('Zeiträume vergleichen','Compare date ranges')} onClose={() => setOpen(false)}>
+    <label className="select-shell compare-select"><select aria-label={t('Vergleichszeitraum','Comparison period')} value={comparisonMode(query)} onChange={event => {
+      const mode = event.target.value as CompareMode;
+      if (mode === 'custom') { setOpen('compare'); return; }
+      setQuery({...query,compareMode:mode,compareStart:undefined,compareEnd:undefined});
+    }}><ComparisonOptions t={t}/></select><ChevronDown size={13}/></label>
+    {comparisonMode(query) === 'custom' && <button className="text-btn" onClick={() => setOpen('compare')}>{t('Vergleich bearbeiten','Edit comparison')}</button>}
+    {open && <Dialog title={t('Zeiträume vergleichen','Compare date ranges')} onClose={() => setOpen(undefined)}>
       <form className="form-grid" onSubmit={event => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
-        setQuery({...query,start:String(data.get('start')),end:String(data.get('end')),
-          compareStart:String(data.get('compareStart') || '') || undefined, compareEnd:String(data.get('compareEnd') || '') || undefined,
+        setQuery({...query,start:String(data.get('start')),end:String(data.get('end')),...comparisonFields(data),
           compareCustomerId:String(data.get('compareCustomer') || '') || undefined,
           compareAccountId:String(data.get('compareAccount') || '') || undefined,
           comparePlatform:(String(data.get('comparePlatform') || '') || undefined) as Platform | undefined});
-        setOpen(false);
+        setOpen(undefined);
       }}>
-        <label>{t('Beginn','Start')}<input name="start" type="date" defaultValue={query.start} required/></label>
-        <label>{t('Ende','End')}<input name="end" type="date" defaultValue={query.end} required/></label>
-        <label>{t('Vergleich ab','Compare from')}<input name="compareStart" type="date" defaultValue={query.compareStart}/></label>
-        <label>{t('Vergleich bis','Compare until')}<input name="compareEnd" type="date" defaultValue={query.compareEnd}/></label>
+        <PeriodFields initial={query} t={t}/>
+        <ComparisonFields initial={open === 'compare' ? {...query,compareMode:'custom'} : query} t={t}/>
         <label>{t('Vergleichskunde','Comparison customer')}<select name="compareCustomer" defaultValue={query.compareCustomerId ?? ''}>
           <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
           {customers.map(customer => <option value={customer.id} key={customer.id}>{customer.name}</option>)}</select></label>
@@ -90,8 +88,19 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
   const total = distribution.reduce((sum,item) => sum + (item.value ?? 0),0);
   const rows = [...(data?.accounts ?? [])].filter(account => [account.handle,account.customer,account.platform].join(' ').toLowerCase().includes(search.toLowerCase()))
     .sort((a,b) => (b[sort].value ?? -1) - (a[sort].value ?? -1));
-  const chartData = data?.series ?? [];
+  const monthly = !!data && periodDays(data.query.start,data.query.end) > 62;
+  const monthLabel = new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : 'en-US',{month:'short',year:'2-digit',timeZone:'UTC'});
+  const chartDate = (day:string) => monthly ? monthLabel.format(new Date(day)) : shortDate(day,lang);
+  const chartData = !monthly ? data?.series ?? [] : data!.months.map(({start,metrics}) => {
+    const stat = metrics[active];
+    return {day:start,[active]:stat.complete && data!.summary[active].limitation !== 'mixedCurrency'
+      ? (stat.daily ? stat.daily.value : stat.value) : null};
+  });
+  const monthlyDaily = monthly && metrics[active][2] === 'flow';
   const hasSeries = chartData.some(point => point[active] != null);
+  const baseline = data ? dailyBaseline(data.summary[active]) : null;
+  const dailyMetrics = [...new Set<Metric>(['views','clicks','likes','subscribersGained','impressions',...selected])]
+    .filter(metric => metrics[metric][2] === 'flow');
   return <>
     <div className="section-title"><h2>{t('Kennzahlen im Überblick','Key metrics')}</h2><button className="text-btn" onClick={() => setEdit(true)}><Settings2 size={16}/>{t('Anpassen','Customize')}</button></div>
     {(data?.query.compareAccountId || data?.query.compareCustomerId || data?.query.comparePlatform) && <p className="comparison-note muted">
@@ -100,14 +109,17 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
     <div className="stats-grid">{selected.map((metric,index) => {
       const stat = data?.summary[metric], Icon = kpiIcons[metric];
       return <button className="stat-card" key={metric} onClick={() => setActive(metric)} data-active={active === metric}>
-        <div className="stat-top"><span className={'stat-icon tone-'+(index%4)}><Icon size={19}/></span><Change stat={stat} lang={lang} t={t}/></div>
+        <div className="stat-top"><span className={'stat-icon tone-'+(index%4)}><Icon size={19}/></span><Change stat={stat} lang={lang} t={t} perDay={metrics[metric][2] === 'flow'}/></div>
         <span className="stat-label">{metricLabel(metric,lang)}</span><strong>{amount(stat,metric,lang,true)}</strong>
         <Coverage stat={stat} t={t}/>
       </button>;
     })}</div>
     <div className="chart-grid">
       <section className="panel chart-panel">
-        <div className="panel-title"><div><h2>{t('Performance-Verlauf','Performance over time')}</h2><p>{t('Tägliche Entwicklung im ausgewählten Zeitraum','Daily performance in the selected range')}</p></div>
+        <div className="panel-title"><div><h2>{t('Performance-Verlauf','Performance over time')}</h2><p>{monthlyDaily
+          ? t('Tagesdurchschnitt je Monat','Daily average by month') : monthly
+          ? t('Monatliche Werte im ausgewählten Zeitraum','Monthly values in the selected range')
+          : t('Tägliche Entwicklung im ausgewählten Zeitraum','Daily performance in the selected range')}</p></div>
           <div className="chart-controls"><select aria-label={t('Aktive Kennzahl','Active metric')} value={active} onChange={event => setActive(event.target.value as Metric)}>
             {(Object.keys(metrics) as Metric[]).map(metric => <option key={metric} value={metric}>{metricLabel(metric,lang)}</option>)}</select>
             <div className="segmented"><button type="button" title={t('Linie','Line')} className={chart==='area'?'selected':''} onClick={() => {setChart('area');localStorage.setItem('tracker-chart','area');}}><ChartNoAxesCombined size={16}/></button>
@@ -117,21 +129,24 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
             {chart === 'area' ? <AreaChart data={chartData} margin={{top:12,right:14,left:-20,bottom:0}}>
               <defs><linearGradient id="chartTint" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#7958ed" stopOpacity={0.29}/><stop offset="100%" stopColor="#7958ed" stopOpacity={0.01}/></linearGradient></defs>
               <CartesianGrid vertical={false} stroke="var(--line)" strokeDasharray="4 4"/>
-              <XAxis dataKey="day" tickFormatter={day => shortDate(day,lang)} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
+              <XAxis dataKey="day" tickFormatter={chartDate} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
               <YAxis tickFormatter={value => format(value,lang,true)} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
-              <Tooltip labelFormatter={value => shortDate(String(value),lang)} formatter={value => [format(Number(value),lang),metricLabel(active,lang)]} contentStyle={{background:'var(--panel)',borderColor:'var(--line)',borderRadius:10}}/>
+              <Tooltip labelFormatter={value => chartDate(String(value))} formatter={value => [format(Number(value),lang),metricLabel(active,lang)]} contentStyle={{background:'var(--panel)',borderColor:'var(--line)',borderRadius:10}}/>
               <Area type="monotone" dataKey={active} stroke="#7958ed" strokeWidth={2.6} fill="url(#chartTint)" isAnimationActive={false} connectNulls={false} dot={chartData.length === 1}/>
+              {baseline !== null && <ReferenceLine y={baseline} stroke="var(--muted)" strokeDasharray="5 4" ifOverflow="extendDomain"/>}
             </AreaChart> : <BarChart data={chartData} margin={{top:12,right:14,left:-20,bottom:0}}>
               <CartesianGrid vertical={false} stroke="var(--line)" strokeDasharray="4 4"/>
-              <XAxis dataKey="day" tickFormatter={day => shortDate(day,lang)} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
+              <XAxis dataKey="day" tickFormatter={chartDate} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
               <YAxis tickFormatter={value => format(value,lang,true)} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
-              <Tooltip labelFormatter={value => shortDate(String(value),lang)} formatter={value => [format(Number(value),lang),metricLabel(active,lang)]} contentStyle={{background:'var(--panel)',borderColor:'var(--line)',borderRadius:10}}/>
+              <Tooltip labelFormatter={value => chartDate(String(value))} formatter={value => [format(Number(value),lang),metricLabel(active,lang)]} contentStyle={{background:'var(--panel)',borderColor:'var(--line)',borderRadius:10}}/>
               <Bar dataKey={active} fill="#7958ed" radius={[4,4,0,0]} isAnimationActive={false}/>
+              {baseline !== null && <ReferenceLine y={baseline} stroke="var(--muted)" strokeDasharray="5 4" ifOverflow="extendDomain"/>}
             </BarChart>}
-          </ResponsiveContainer> : <div className="empty-chart"><Activity size={26}/><span>{t('Keine vollständigen Tageswerte im Zeitraum','No complete daily values in this range')}</span></div>}
+          </ResponsiveContainer> : <div className="empty-chart"><Activity size={26}/><span>{t('Keine vollständig erfassten Werte für dieses Diagramm','No fully covered values for this chart')}</span></div>}
         </div>
         <div className="chart-note"><Coverage stat={data?.summary[active]} t={t}/>
           {!!data?.summary[active].sources.length && <span>{t('Quellen','Sources')}: {data.summary[active].sources.map(source => sourceLabel(source,lang)).join(', ')}</span>}
+          {baseline !== null && hasSeries && <span className="baseline-key">{t('Vergleich Ø / Tag','Comparison avg / day')} · {format(baseline,lang)}</span>}
           {data?.summary[active].previousCoverage && <span>{t('Vergleich','Comparison')}: {shortDate(data.query.compareStart!,lang)} – {shortDate(data.query.compareEnd!,lang)}
             {' · '}{data.summary[active].previousCoverage.observed}/{data.summary[active].previousCoverage.expected} {t('erfasst','covered')}</span>}</div>
       </section>
@@ -148,15 +163,36 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
         </> : <div className="empty-chart"><BarChart3 size={25}/><span>{t('Keine vollständige Verteilung verfügbar','No complete distribution available')}</span></div>}
       </section>
     </div>
+    {data && <section className="panel accounts-overview comparison-panel">
+      <div className="panel-title"><div><h2>{t('Tagesdurchschnitt im Vergleich','Compare daily averages')}</h2>
+        <p>{t('Gezählt werden Tage mit einem Wert für jeden ausgewählten Account.',
+          'A day counts when all selected accounts have a value for that metric.')}</p></div></div>
+      <div className="table-scroll"><table><thead><tr><th>{t('Kennzahl','Metric')}</th>
+        <th>{t('Ausgewählter Zeitraum','Selected period')}<small>{data.query.start} – {data.query.end}</small></th>
+        <th>{t('Vergleichszeitraum','Comparison period')}<small>{data.query.compareStart} – {data.query.compareEnd}</small></th>
+        <th>{t('Änderung pro Tag','Change per day')}</th></tr></thead>
+        <tbody>{dailyMetrics.map(metric => {
+          const stat = data.summary[metric];
+          return <tr key={metric}><td><b>{metricLabel(metric,lang)}</b></td>
+            {([stat.daily,stat.previousDaily] as const).map((average,index) => <td key={index}>
+              <b>{average?.value != null ? format(average.value,lang) + ' ' + ((index ? stat.previousCurrency : stat.currency) || '') : '—'}</b>
+              <small>{average?.days ?? 0}/{average?.expected ?? 0} {t('Tage erfasst','days covered')}</small>
+            </td>)}
+            <td>{stat.dailyDifference == null ? <small>{t('Keine belastbare Änderung','No reliable change')}</small> : <>
+              <b className={stat.dailyDifference >= 0 ? 'positive' : 'negative'}>{stat.dailyDifference > 0 ? '+' : ''}{format(stat.dailyDifference,lang)}</b>
+              {stat.dailyChange !== null && <small>{stat.dailyChange > 0 ? '+' : ''}{format(stat.dailyChange,lang)}%</small>}</>}</td>
+          </tr>;
+        })}</tbody></table></div>
+    </section>}
     <section className="panel accounts-overview">
       <div className="panel-title"><div><h2>{t('Plattformübersicht','Platform overview')}</h2><p>{t('Accounts und Kennzahlen im direkten Vergleich','Compare accounts and their metrics')}</p></div>
         <button className="text-btn" onClick={() => onNav('customers')}>{t('Alle Accounts','All accounts')}<ArrowRight size={15}/></button></div>
       <div className="table-scroll"><table><thead><tr><th>{t('Plattform','Platform')}</th><th>{t('Kunde','Customer')}</th>
         {(['views','likes','followers'] as const).map(metric => <th key={metric}><button className="sort-btn" onClick={() => setSort(metric)}>{metricLabel(metric,lang)}{sort === metric && <ChevronDown size={12}/>}</button></th>)}
-        <th>{t('Wachstum','Growth')}</th></tr></thead><tbody>
+        <th>{t('Aufrufe · Ø-Änderung','Views · Daily change')}</th></tr></thead><tbody>
         {rows.map(account => <tr key={account.id}><td><div className="inline"><PlatformIcon platform={account.platform}/><div><b>{account.platform}</b><small>{account.handle}</small></div></div></td>
           <td>{account.customer}</td><td>{amount(account.views,'views',lang)}</td><td>{amount(account.likes,'likes',lang)}</td>
-          <td>{amount(account.followers,'followers',lang)}</td><td><Change stat={account.views} lang={lang} t={t}/></td></tr>)}
+          <td>{amount(account.followers,'followers',lang)}</td><td><Change stat={account.views} lang={lang} t={t} perDay/></td></tr>)}
         {rows.length === 0 && <tr><td colSpan={6} className="table-empty">{t('Keine Accounts in dieser Auswahl','No accounts in this selection')}</td></tr>}
       </tbody></table></div>
     </section>

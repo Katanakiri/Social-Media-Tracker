@@ -1,36 +1,44 @@
 import { useEffect, useState } from 'react';
 import { Archive, ArrowDownToLine, Bell, Eye, FileText, Mail, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
-import { defaults, metricLabel, metrics, platforms, catchupModes, type Customer, type Language, type Metric, type Query, type Report, type ReportOptions, type ReportTemplate } from '../shared/model.ts';
+import { metricLabel, metrics, platforms, catchupModes, type Customer, type Language, type Metric, type Query, type Report, type ReportOptions, type ReportTemplate } from '../shared/model.ts';
 import { type Rule } from '../server/automation.ts';
 import type { Operate, State } from './accounts.tsx';
 import { api, Dialog, field, form, useResource, type Translate } from './ui.tsx';
+import { ComparisonFields, PeriodFields, comparisonFields } from './periods.tsx';
 
 interface Common { state:State; lang:Language;t:Translate;operate:Operate;version:number;query:Query }
+const reportDefaults:Metric[] = ['views','clicks','likes','subscribersGained','impressions'];
 
 export function ReportsPage({state,lang,t,operate,version,query}:Common) {
   const {data:archive} = useResource<Report[]>('/reports',version);
   const {data:templates} = useResource<ReportTemplate[]>('/templates',version);
   const [chosen,setChosen] = useState<ReportTemplate>();
-  const [selected,setSelected] = useState<Metric[]>(defaults);
+  const [selected,setSelected] = useState<Metric[]>(reportDefaults);
   const [preview,setPreview] = useState<string>();
   const [busy,setBusy] = useState(false);
   useEffect(() => () => { if (preview?.startsWith('blob:')) URL.revokeObjectURL(preview); },[preview]);
   const initial = chosen ?? query;
-  const compareExpanded = !!(initial.compareStart || initial.compareEnd || initial.comparePlatform
-    || initial.compareAccountId || initial.compareCustomerId);
+  const missingScope = (template:ReportTemplate) => [template.customerId,template.compareCustomerId].some(id =>
+    id && !state.customers.some(customer => customer.id === id)) || [template.accountId,template.compareAccountId].some(id =>
+    id && !state.accounts.some(account => account.id === id));
+  const compareExpanded = !!(initial.comparePlatform || initial.compareAccountId || initial.compareCustomerId);
   return <div className="workspace-grid">
     <section className="panel section-panel full"><div className="panel-title"><div><h2>{t('Bericht erstellen','Create a report')}</h2>
       <p>{t('Kennzahlen, Zeitraum und Layout für deinen PDF-Bericht','Choose metrics, a date range, and your PDF layout')}</p></div><FileText size={22}/></div>
       {(templates?.length ?? 0) > 0 && <label className="template-picker">{t('Vorlage laden','Load template')}<select value={chosen?.id ?? ''} onChange={event => {
         const template = templates?.find(template => template.id === event.target.value);
-        setChosen(template); setSelected(template?.metrics ?? defaults);
-      }}><option value="">{t('Neue Konfiguration','New configuration')}</option>{templates?.map(template => <option value={template.id} key={template.id}>{template.title}</option>)}</select></label>}
+        setChosen(template); setSelected(template?.metrics ?? reportDefaults);
+      }}><option value="">{t('Neue Konfiguration','New configuration')}</option>{templates?.map(template => {
+        const missing = missingScope(template);
+        return <option value={template.id} key={template.id} disabled={missing}>{template.title}{missing
+          ? ' · '+t('Profil nicht verfügbar','Profile unavailable') : ''}</option>;
+      })}</select></label>}
       <form className="form-grid report-form" key={chosen?.id ?? JSON.stringify(query)} onSubmit={async event => {
         const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
         const data = form(event);
         const options = {title:field(data,'title'),start:field(data,'start'),end:field(data,'end'),customerId:field(data,'customer') || undefined,
           platform:field(data,'platform') || undefined,accountId:field(data,'account') || undefined,
-          compareStart:field(data,'compareStart') || undefined,compareEnd:field(data,'compareEnd') || undefined,
+          ...comparisonFields(data),
           compareCustomerId:field(data,'compareCustomerId') || undefined,comparePlatform:field(data,'comparePlatform') || undefined,
           compareAccountId:field(data,'compareAccountId') || undefined,metrics:selected,chart:field(data,'chart'),
           color:field(data,'color'),language:field(data,'language'),layout:field(data,'layout')} as ReportOptions;
@@ -51,20 +59,16 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
           {platforms.map(platform => <option key={platform}>{platform}</option>)}</select></label>
         <label>Account<select name="account" defaultValue={initial.accountId ?? ''}><option value="">{t('Alle Accounts','All accounts')}</option>
           {state.accounts.map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
-        <label>{t('Beginn','Start')}<input name="start" type="date" defaultValue={initial.start} required/></label>
-        <label>{t('Ende','End')}<input name="end" type="date" defaultValue={initial.end} required/></label>
+        <PeriodFields initial={initial} t={t}/>
+        <ComparisonFields initial={initial} t={t}/>
         <label>{t('Diagramm','Chart')}<select name="chart" defaultValue={chosen?.chart ?? 'area'}><option value="area">{t('Linie','Line')}</option>
           <option value="bar">{t('Balken','Bars')}</option><option value="donut">{t('Ring (Aufrufe je Plattform)','Donut (views by platform)')}</option></select></label>
         <label>Layout<select name="layout" defaultValue={chosen?.layout ?? 'standard'}><option value="standard">Standard</option><option value="compact">{t('Kompakt','Compact')}</option></select></label>
         <label>{t('Sprache','Language')}<select name="language" defaultValue={chosen?.language ?? lang}><option value="de">Deutsch</option><option value="en">English</option></select></label>
         <label>{t('Akzentfarbe','Accent color')}<input name="color" type="color" defaultValue={chosen?.color ?? '#7657e8'}/></label>
         <details className="audit wide" open={compareExpanded || undefined}>
-          <summary>{t('Vergleich anpassen','Customize comparison')}</summary>
-          <p className="hint">{t('Leere Datumsfelder verwenden den gleich langen Vorzeitraum. Automatische Berichte verwenden immer den Vorzeitraum ihres Laufs.',
-            'Empty date fields use the previous period of the same length. Scheduled reports always compare against the previous period for that run.')}</p>
+          <summary>{t('Anderen Kunden oder Account vergleichen','Compare a different customer or account')}</summary>
           <div className="form-grid comparison-fields">
-            <label>{t('Vergleich ab','Compare from')}<input name="compareStart" type="date" defaultValue={initial.compareStart}/></label>
-            <label>{t('Vergleich bis','Compare until')}<input name="compareEnd" type="date" defaultValue={initial.compareEnd}/></label>
             <label>{t('Vergleichskunde','Comparison customer')}<select name="compareCustomerId" defaultValue={initial.compareCustomerId ?? ''}>
               <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
               {state.customers.map(customer => <option value={customer.id} key={customer.id}>{customer.name}</option>)}</select></label>
@@ -94,7 +98,7 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
         {!archive?.length && <tr><td className="table-empty" colSpan={4}>{t('Noch keine archivierten Berichte','No archived reports yet')}</td></tr>}
       </tbody></table></div>
     </section>
-    {preview && <Dialog title={t('PDF-Vorschau','PDF preview')} onClose={() => setPreview(undefined)}><iframe className="pdf-preview" title="PDF" src={preview}/>
+    {preview && <Dialog title={t('PDF-Vorschau','PDF preview')} onClose={() => setPreview(undefined)}><iframe className="pdf-preview" title="PDF" src={preview+'#navpanes=0&view=FitH'}/>
       <a className="button secondary" href={preview} download="report.pdf"><ArrowDownToLine size={16}/>{t('Herunterladen','Download')}</a></Dialog>}
   </div>;
 }

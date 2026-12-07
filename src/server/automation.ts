@@ -27,7 +27,8 @@ export function ruleList(db: DatabaseSync) {
 function reportWindow(template: ReportOptions, customerId: string, due: string, timeZone: string): ReportOptions {
   const duration = Math.round((Date.parse(template.end)-Date.parse(template.start))/86400000);
   const end = dayOffset(scheduledDay(due,timeZone),-1);
-  return {...template,customerId,accountId:undefined,start:dayOffset(end,-duration),end,compareStart:undefined,compareEnd:undefined,
+  return {...template,customerId,accountId:undefined,start:dayOffset(end,-duration),end,
+    compareMode:template.compareMode === 'custom' ? undefined : template.compareMode,compareStart:undefined,compareEnd:undefined,
     compareCustomerId:undefined,compareAccountId:undefined,comparePlatform:undefined};
 }
 
@@ -44,6 +45,8 @@ export class Automation {
   #connectors: Connectors;
   #data: string;
   #running = false;
+  #activeCustomer?: string;
+  #sending = new Set<string>();
 
   constructor(db: DatabaseSync, secrets: SecretStore, connectors: Connectors, data: string) {
     this.#db = db;
@@ -54,7 +57,20 @@ export class Automation {
 
   get paused() { return this.#db.prepare("SELECT payload FROM preferences WHERE workspace='local' AND name='schedulerPaused'").get()?.payload === 'true'; }
 
+  isHandlingCustomer(customerId:string) {
+    return this.#activeCustomer === customerId || this.#sending.size > 0
+      && this.#db.prepare('SELECT reportId FROM jobs WHERE customerId=? AND reportId IS NOT NULL')
+        .all(customerId).some(job => this.#sending.has(String(job.reportId)));
+  }
+
   async deliver(reportId: string) {
+    if (this.#sending.has(reportId)) throw new Error('Report delivery already in progress');
+    this.#sending.add(reportId);
+    try { await this.#deliver(reportId); }
+    finally { this.#sending.delete(reportId); }
+  }
+
+  async #deliver(reportId: string) {
     const report = this.#db.prepare("SELECT title,pdf FROM reports WHERE workspace='local' AND id=?").get(reportId);
     if (!report) throw new Error('Report not found');
     const config = this.#secrets.get<MailSettings>('smtp');
@@ -97,6 +113,7 @@ export class Automation {
           ? this.#db.prepare("SELECT payload FROM templates WHERE id=? AND workspace='local'").get(rule.templateId ?? '') : undefined;
         const template = storedTemplate ? JSON.parse(String(storedTemplate.payload)) as ReportOptions : undefined;
         for (const customer of applicable) {
+          if (!this.#db.prepare("SELECT 1 FROM customers WHERE id=? AND workspace='local'").get(customer.id)) continue;
           const missedDates = dueDates.filter(missedBy);
           const latestMissed = rule.kind === 'reports' && rule.mode === 'latest' && template
             ? missedDates.findLast(due => this.#hasReportData(reportWindow(template,customer.id,due,timeZone))) : missedDates.at(-1);
@@ -107,6 +124,7 @@ export class Automation {
             const job = this.#db.prepare('SELECT * FROM jobs WHERE ruleId=? AND customerId=? AND due=?')
               .get(rule.id,customer.id,due) as unknown as Job;
             if (job.status !== 'queued' && job.status !== 'running') continue;
+            this.#activeCustomer = customer.id;
             try {
               if (missed && (rule.mode === 'skip' || rule.kind === 'backup' && due !== latestMissed)) {
                 this.#db.prepare("UPDATE jobs SET status='skipped', detail='Catch-up rule' WHERE id=?").run(job.id);
@@ -132,7 +150,7 @@ export class Automation {
               const detail = error instanceof Error ? error.message : 'Automation failed';
               this.#db.prepare("UPDATE jobs SET status='error',detail=? WHERE id=?").run(detail,job.id);
               notice(this.#db,'automation',rule.kind + ' · ' + customer.name + ' · ' + detail);
-            }
+            } finally { this.#activeCustomer = undefined; }
           }
         }
         const last = dueDates.at(-1);

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { dayOffset, metrics, type Account, type Analysis, type Metric, type Observation, type Query, type Summary } from '../shared/model.ts';
+import { comparisonPeriod, monthPeriods, periodDays } from '../shared/periods.ts';
 
 const sourceOrder = { manual: 4, api: 3, import: 2, demo: 1 };
 
@@ -12,15 +13,20 @@ export function accountList(db: DatabaseSync, query: Partial<Query> = {}) {
 }
 
 type Coverage = Summary['coverage'];
-type Window = Pick<Summary, 'value' | 'currency' | 'coverage' | 'sources' | 'limitation'>;
+type Window = Pick<Summary, 'value' | 'currency' | 'coverage' | 'sources' | 'limitation' | 'daily'>;
+
+const percentageChange = (difference:number | null, base:number | null) =>
+  difference !== null && base !== null && base > 0 ? difference/base*100 : null;
 
 function summarize(window: Window, preceding: Window): Summary {
   const comparable = window.value !== null && preceding.value !== null && window.currency === preceding.currency
     && window.coverage.observed === window.coverage.expected && preceding.coverage.observed === preceding.coverage.expected;
   const difference = comparable ? window.value! - preceding.value! : null;
+  const dailyDifference = comparable && window.daily?.value != null && preceding.daily?.value != null
+    ? window.daily.value-preceding.daily.value : null;
   return { ...window, previous: preceding.value, previousCurrency: preceding.currency, previousCoverage: preceding.coverage,
-    difference, change: difference !== null && preceding.value! > 0
-    ? difference / preceding.value! * 100 : null };
+    previousDaily:preceding.daily,dailyDifference,dailyChange:percentageChange(dailyDifference,preceding.daily?.value ?? null),
+    difference,change:percentageChange(difference,preceding.value) };
 }
 
 export function analyze(db: DatabaseSync, query: Query): Analysis {
@@ -32,13 +38,12 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
   const accounts = select(query);
   const comparison = query.compareAccountId || query.compareCustomerId || query.comparePlatform
     ? select({accountId:query.compareAccountId,customerId:query.compareCustomerId,platform:query.comparePlatform}) : accounts;
-  const duration = Math.round((Date.parse(query.end) - Date.parse(query.start)) / 86400000) + 1;
-  const compareEnd = query.compareEnd ?? dayOffset(query.start, -1);
-  const compareStart = query.compareStart ?? dayOffset(compareEnd, 1 - duration);
+  const {start:compareStart,end:compareEnd} = comparisonPeriod(query);
   const accountIds = new Set([...accounts,...comparison].map(account => account.id));
   const rows = db.prepare(`SELECT o.* FROM observations o JOIN accounts a ON a.id=o.accountId
-      JOIN customers c ON c.id=a.customerId WHERE c.workspace='local' AND o.day BETWEEN ? AND ?`)
-    .all([query.start, compareStart].sort()[0], [query.end, compareEnd].sort()[1]) as unknown as Observation[];
+      JOIN customers c ON c.id=a.customerId WHERE c.workspace='local'
+      AND (o.day BETWEEN ? AND ? OR o.day BETWEEN ? AND ?)`)
+    .all(query.start,query.end,compareStart,compareEnd) as unknown as Observation[];
   const observations = new Map<string, Map<string, Observation>>();
   for (const row of rows) {
     if (!accountIds.has(row.accountId)) continue;
@@ -57,6 +62,7 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     const currencies = new Set<string>();
     const sources = new Set<Observation['source']>();
     const isStock = metrics[metric][2] === 'stock';
+    const dailyValues = metrics[metric][2] === 'flow' ? new Map<string,{sum:number;count:number}>() : undefined;
     let total = 0;
     let engagementInteractions = 0;
     let engagementViews = 0;
@@ -84,6 +90,12 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
           total += row.value!;
           sources.add(row.source);
           currencies.add(row.currency);
+          if (dailyValues) {
+            const point = dailyValues.get(day) ?? {sum:0,count:0};
+            point.sum += row.value!;
+            point.count++;
+            dailyValues.set(day,point);
+          }
         }
       }
     }
@@ -91,7 +103,10 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     const limitation = mixedCurrency || currencies.size > 1 ? 'mixedCurrency' : nonAdditive ? 'nonAdditive' : undefined;
     const value = !coverage.observed || limitation ? null
       : metric === 'engagement' ? (engagementViews > 0 ? engagementInteractions / engagementViews * 100 : null) : total;
-    return { value, currency: currencies.size === 1 && !mixedCurrency ? [...currencies][0] : '', coverage, sources: [...sources], limitation };
+    const completeDays = dailyValues && [...dailyValues.values()].filter(point => point.count === selected.length);
+    const daily = completeDays ? {days:completeDays.length,expected:periodDays(start,end),
+      value:!limitation && completeDays.length ? completeDays.reduce((sum,point) => sum+point.sum,0)/completeDays.length : null} : null;
+    return { value, currency: currencies.size === 1 && !mixedCurrency ? [...currencies][0] : '', coverage, sources: [...sources], limitation,daily };
   }
 
   const keys = Object.keys(metrics) as Metric[];
@@ -103,7 +118,7 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     const point: Analysis['series'][number] = { day };
     for (const key of keys) {
       const current = window(accounts,key,day,day);
-      point[key] = current.coverage.expected === current.coverage.observed ? current.value : null;
+      point[key] = current.coverage.expected === current.coverage.observed && summary[key].limitation !== 'mixedCurrency' ? current.value : null;
     }
     series.push(point);
   }
@@ -111,7 +126,14 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     const current = window(accounts.filter(account => account.platform === name),'views',query.start,query.end);
     return { name, value: current.value, complete: current.coverage.expected === current.coverage.observed };
   });
-  return { query: { ...query, compareStart, compareEnd }, summary, series, byPlatform, accounts: accounts.map(account => ({
+  const months = monthPeriods(query).map(({start,end}) => ({
+    start,end,metrics:Object.fromEntries(keys.map(key => {
+      const current = window(accounts,key,start,end);
+      return [key,{value:current.value,daily:current.daily,currency:current.currency,
+        complete:current.coverage.observed === current.coverage.expected}];
+    })) as Analysis['months'][number]['metrics'],
+  }));
+  return { query: { ...query, compareStart, compareEnd }, summary, series, byPlatform, months, accounts: accounts.map(account => ({
     ...account, views: forMetric([account],'views'), likes: forMetric([account],'likes'), followers: forMetric([account],'followers'),
   })) };
 }

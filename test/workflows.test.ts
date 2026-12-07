@@ -17,9 +17,11 @@ const report = {...range,title:'Campaign snapshot',metrics:['views','likes'],cha
 
 test('customer, import, observations, coverage, content, PDF archive and restored backup',async t => {
   const temp = await mkdtemp(join(tmpdir(),'tracker-test-'));
-  t.after(() => rm(temp,{recursive:true,force:true}));
   const {app} = await makeApp({data:temp,assets:false});
-  t.after(() => app.close());
+  t.after(async () => {
+    await app.close();
+    await rm(temp,{recursive:true,force:true});
+  });
   const call = (path:string,method:'GET'|'POST'|'PUT'|'DELETE' = 'GET',payload?:object) =>
     app.inject({url:'/api'+path,method,payload,headers:{host:'127.0.0.1:3000'}});
   const health = await call('/health');

@@ -1,0 +1,253 @@
+import { useState } from 'react';
+import { ArrowDownToLine, ArrowUpFromLine, Cable, ChevronRight, CircleCheck, ExternalLink, Plus, RefreshCw, Settings2, Users, X } from 'lucide-react';
+import { dayOffset, metricLabel, metrics, platforms, statuses, today, type Account, type Content, type Customer, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
+import { api, Dialog, field, fileData, form, format, isSafeUrl, optionalNumber, PlatformIcon, useResource, type Translate } from './ui.tsx';
+
+export interface State {
+  customers:Customer[]; accounts:Array<Account & {customer:string}>; supported:Platform[];
+  connectors:Partial<Record<Platform,boolean>>; schedulerPaused:boolean; smtp:boolean;
+}
+export type Operate = (run:()=>Promise<unknown>, success?:string) => Promise<boolean>;
+interface Props { state:State; lang:Language; t:Translate; operate:Operate; version:number; query:Query; search:string }
+
+function AccountOptions({state}:{state:State}) {
+  return <>{state.accounts.filter(account => !account.demo).map(account => <option value={account.id} key={account.id}>
+    {account.customer} · {account.platform} · {account.handle}</option>)}</>;
+}
+
+export function CustomerForm({customer,t,operate,close}:{customer?:Customer;t:Translate;operate:Operate;close:()=>void}) {
+  const [logo,setLogo] = useState<string|null>(customer?.logo ?? null);
+  const [busy,setBusy] = useState(false);
+  return <form className="form-grid" onSubmit={async event => {
+    const data = form(event); setBusy(true);
+    const ok = await operate(() => api(customer ? '/customers/'+customer.id : '/customers',customer ? 'PUT' : 'POST',
+      {name:field(data,'name'),group:field(data,'group'),color:field(data,'color'),logo}),t('Kunde gespeichert','Customer saved'));
+    setBusy(false); if (ok) close();
+  }}>
+    <label className="wide">{t('Kundenname','Customer name')}<input name="name" required maxLength={120} autoFocus
+      placeholder={t('z. B. Studio Nord','e.g. Studio North')} defaultValue={customer?.name}/></label>
+    <label>{t('Gruppe (optional)','Group (optional)')}<input name="group" maxLength={80}
+      placeholder={t('z. B. Agenturkunden','e.g. Agency clients')} defaultValue={customer?.group}/></label>
+    <label>{t('Akzentfarbe','Accent color')}<input name="color" type="color" defaultValue={customer?.color ?? '#7657e8'}/></label>
+    <label className="wide">{t('Logo (PNG oder JPEG)','Logo (PNG or JPEG)')}<input type="file" accept="image/png,image/jpeg" onChange={async event => {
+      const file = event.target.files?.[0];
+      if (file) await operate(async () => setLogo(await fileData(file,250000)));
+    }}/></label>
+    {logo && <div className="wide inline"><img className="customer-logo" src={logo} alt=""/><button className="text-btn" type="button" onClick={() => setLogo(null)}>{t('Entfernen','Remove')}</button></div>}
+    <button className="button primary wide" disabled={busy}>{t('Kunde speichern','Save customer')}</button>
+  </form>;
+}
+
+export function CustomersPage({state,t,operate,search}:{state:State;t:Translate;operate:Operate;search:string}) {
+  const [edit,setEdit] = useState<Customer>();
+  const [add,setAdd] = useState<string>();
+  const [remove,setRemove] = useState<Account>();
+  const customers = state.customers.filter(customer => [customer.name,customer.group,...state.accounts.filter(account => account.customerId === customer.id)
+    .map(account => account.handle+' '+account.platform)].join(' ').toLowerCase().includes(search.toLowerCase()));
+  return <>
+    <div className="client-grid">
+      {customers.map(customer => {
+        const accounts = state.accounts.filter(account => account.customerId === customer.id);
+        return <section className="panel client" key={customer.id}>
+          <div className="panel-title"><div className="inline">{customer.logo ? <img className="customer-logo" src={customer.logo} alt=""/> :
+            <span className="customer-logo initial" style={{background:customer.color+'23',color:customer.color}}>{customer.name.slice(0,2).toUpperCase()}</span>}
+            <div><h2>{customer.name}</h2><p>{customer.group || t('Kundenprofil','Customer profile')}</p></div></div>
+            <button type="button" className="icon-btn" title={t('Kunde bearbeiten','Edit customer')} onClick={() => setEdit(customer)}><Settings2 size={17}/></button></div>
+          <div className="account-list">{accounts.map(account => <div className="account-line" key={account.id}><PlatformIcon platform={account.platform}/>
+            <div><b>{account.platform}</b><small>{account.handle}</small></div>
+            <span className={'badge '+(account.connectionStatus === 'connected'?'good':'')}>{account.demo ? 'Demo' : account.connectionStatus === 'connected'
+              ? t('Verbunden','Connected') : t('Import','Import')}</span>
+            <button className="icon-btn" type="button" title={t('Account entfernen','Remove account')} onClick={() => setRemove(account)}><X size={15}/></button></div>)}
+            {!accounts.length && <p className="muted">{t('Noch keine Plattform-Accounts','No platform accounts yet')}</p>}</div>
+          <button className="button secondary" onClick={() => setAdd(customer.id)}><Plus size={16}/>{t('Account hinzufügen','Add account')}</button>
+        </section>;
+      })}
+    </div>
+    {!customers.length && <div className="panel empty"><Users size={30}/><h2>{t('Keine Kundenprofile','No customer profiles')}</h2><p>{t('Lege ein Kundenprofil an, um Plattform-Accounts zu bündeln.','Create a customer profile to organize platform accounts.')}</p></div>}
+    {edit && <Dialog title={t('Kunde bearbeiten','Edit customer')} onClose={() => setEdit(undefined)}><CustomerForm customer={edit} t={t} operate={operate} close={() => setEdit(undefined)}/></Dialog>}
+    {remove && <Dialog title={t('Account entfernen','Remove account')} onClose={() => setRemove(undefined)}>
+      <p>{remove.platform} · {remove.handle}</p><p className="muted">{t('Messwerte, Inhalte und Zugangsdaten dieses Accounts werden gelöscht. Archivierte Berichte bleiben erhalten.','This deletes the account’s observations, content and credentials. Archived reports are retained.')}</p>
+      <button className="button danger" onClick={async () => {
+        if (await operate(() => api('/accounts/'+remove.id,'DELETE'),t('Account entfernt','Account removed'))) setRemove(undefined);
+      }}>{t('Account dauerhaft entfernen','Permanently remove account')}</button></Dialog>}
+    {add && <Dialog title={t('Plattform-Account hinzufügen','Add platform account')} onClose={() => setAdd(undefined)}>
+      <form className="form-grid" onSubmit={async event => {
+        const data = form(event);
+        if (await operate(() => api('/accounts','POST',{customerId:add,platform:field(data,'platform'),handle:field(data,'handle')}),
+          t('Account hinzugefügt','Account added'))) setAdd(undefined);
+      }}>
+        <label>{t('Plattform','Platform')}<select name="platform">{platforms.map(platform => <option key={platform}>{platform}</option>)}</select></label>
+        <label>{t('Accountname','Account name')}<input name="handle" placeholder="@account" maxLength={120} required autoFocus/></label>
+        <button className="button primary wide">{t('Account hinzufügen','Add account')}</button>
+      </form></Dialog>}
+  </>;
+}
+
+export function DataPage({state,t,lang,operate}:Props) {
+  const [selected,setSelected] = useState('');
+  const [file,setFile] = useState<File>();
+  const [preview,setPreview] = useState<{count:number;errors:Array<{row:number;message:string}>;preview:Array<{day:string;metric:Metric;value:number|null}>}>();
+  const [metric,setMetric] = useState<Metric>('views');
+  const current = selected || state.accounts.find(account => !account.demo)?.id || '';
+  async function importFile(commit:boolean) {
+    if (!current || !file) return;
+    await operate(async () => {
+      const data = (await fileData(file)).split(',')[1];
+      const result = await api<NonNullable<typeof preview>>('/import','POST',{accountId:current,
+        format:file.name.toLowerCase().endsWith('.xlsx') ? 'xlsx' : 'csv',data,commit});
+      setPreview(commit && !result.errors.length ? undefined : result);
+    },commit ? t('Import verarbeitet','Import processed') : undefined);
+  }
+  return <div className="workspace-grid">
+    <section className="panel section-panel"><div className="panel-title"><div><h2>{t('Datei importieren','Import a file')}</h2><p>{t('CSV oder XLSX mit Vorschau und Prüfung','CSV or XLSX with validation and preview')}</p></div><ArrowUpFromLine size={21}/></div>
+      <div className="form-grid">
+        <label className="wide">{t('Ziel-Account','Target account')}<select value={current} onChange={event => {setSelected(event.target.value);setPreview(undefined);}}>
+          <option value="">{t('Account wählen','Select account')}</option><AccountOptions state={state}/></select></label>
+        <label className="wide">{t('Datei','File')}<input type="file" accept=".csv,.xlsx" onChange={event => {setFile(event.target.files?.[0]);setPreview(undefined);}}/></label>
+        <div className="hint wide"><code>day,metric,value,status,currency</code><br/><code>2026-12-01,views,1250,observed,</code></div>
+        <button className="button secondary wide" disabled={!current || !file} onClick={() => void importFile(false)}>{t('Datei prüfen','Validate file')}</button>
+      </div>
+      {preview && <div className="stack"><b>{preview.count} {t('gültige Zeilen','valid rows')}</b>
+        {preview.errors.map(error => <small className="error-text" key={error.row}>{t('Zeile','Row')} {error.row} · {error.message}</small>)}
+        {preview.preview.map((item,index) => <small key={index}>{item.day} · {metricLabel(item.metric,lang)} · {format(item.value,lang)}</small>)}
+        {!preview.errors.length && <button className="button primary" onClick={() => void importFile(true)}>{t('Daten übernehmen','Import rows')}</button>}</div>}
+    </section>
+    <section className="panel section-panel"><div className="panel-title"><div><h2>{t('Kennzahl erfassen','Record a metric')}</h2><p>{t('Messwert ergänzen oder Datenlücke markieren','Add a value or mark a gap')}</p></div><Plus size={21}/></div>
+      <form className="form-grid" onSubmit={async event => {
+        const data = form(event);
+        await operate(() => api('/observations','POST',{accountId:field(data,'account'),day:field(data,'day'),
+          metric,status:field(data,'status'),value:optionalNumber(data,'value'),currency:field(data,'currency').toUpperCase()}),
+        t('Messwert gespeichert','Observation saved'));
+      }}>
+        <label className="wide">{t('Account','Account')}<select name="account" required><option value="">{t('Account wählen','Select account')}</option><AccountOptions state={state}/></select></label>
+        <label>{t('Kennzahl','Metric')}<select value={metric} onChange={event => setMetric(event.target.value as Metric)}>
+          {(Object.keys(metrics) as Metric[]).filter(key => key !== 'engagement').map(key => <option key={key} value={key}>{metricLabel(key,lang)}</option>)}</select></label>
+        <label>{t('Datum','Date')}<input type="date" name="day" defaultValue={dayOffset(today(),-1)} required/></label>
+        <label>{t('Wert','Value')}<input type="number" step="any" min="0" name="value"/></label>
+        <label>Status<select name="status">{statuses.map((status,index) => <option key={status} value={status}>{[
+          t('Erfasst','Observed'),t('Fehlend','Missing'),t('Ausstehend','Pending'),t('Eingeschränkt','Restricted'),t('Nicht verfügbar','Unavailable')][index]}</option>)}</select></label>
+        {metric === 'revenue' && <label>{t('Währung','Currency')}<input name="currency" defaultValue="EUR" pattern="[A-Za-z]{3}" required/></label>}
+        <button className="button primary wide">{t('Speichern','Save')}</button>
+      </form>
+    </section>
+    <section className="panel section-panel full"><div className="panel-title"><div><h2>{t('Daten exportieren','Export data')}</h2>
+      <p>{t('Beobachtungen inklusive Quelle, Status und Währung','Observations including source, status, and currency')}</p></div>
+      <div className="inline">{['csv','xlsx'].map(type => <a key={type} className="button secondary" href={'/api/export?format='+type+(current?'&accountId='+current:'')}><ArrowDownToLine size={16}/>{type.toUpperCase()}</a>)}</div></div></section>
+  </div>;
+}
+
+export function ContentPage({state,t,lang,operate,query,search,version}:Props) {
+  const [sort,setSort] = useState('views');
+  const [page,setPage] = useState(1);
+  const [add,setAdd] = useState(false);
+  const [detail,setDetail] = useState<(Content & {platform:Platform;customer:string})>();
+  const url = new URLSearchParams(Object.entries({start:query.start,end:query.end,customerId:query.customerId,accountId:query.accountId,
+    platform:query.platform,search,sort,page:String(page)}).filter((entry): entry is [string,string] => !!entry[1]));
+  const {data,error} = useResource<{items:Array<Content & {platform:Platform;customer:string}>;count:number}>('/contents?'+url,version);
+  return <section className="panel section-panel">
+    <div className="panel-title"><div><h2>{t('Inhaltsranking','Content ranking')}</h2><p>{t('Veröffentlichungen im Zeitraum · zuletzt erfasste Gesamtwerte','Publications in range · last recorded lifetime totals')}</p></div>
+      <div className="inline"><select value={sort} aria-label={t('Sortierung','Sort by')} onChange={event => {setSort(event.target.value);setPage(1);}}>
+        {(['views','likes','comments','shares'] as const).map(key => <option value={key} key={key}>{metricLabel(key,lang)}</option>)}
+        <option value="published">{t('Veröffentlichung','Published')}</option></select>
+        <button className="button primary" onClick={() => setAdd(true)}><Plus size={16}/>{t('Inhalt','Content')}</button></div></div>
+    {error && <p className="error-text">{error}</p>}
+    <div className="table-scroll"><table><thead><tr><th>{t('Inhalt','Content')}</th><th>{t('Plattform','Platform')}</th><th>{t('Datum','Date')}</th>
+      {(['views','likes','comments','shares'] as const).map(key => <th key={key}>{metricLabel(key,lang)}</th>)}</tr></thead><tbody>
+      {(data?.items ?? []).map(item => <tr key={item.id}><td><button className="text-btn content-title" onClick={() => setDetail(item)}>{item.title}<ChevronRight size={14}/></button><small>{item.kind} · {item.customer}</small></td>
+        <td><div className="inline"><PlatformIcon platform={item.platform}/>{item.platform}</div></td><td>{item.published.slice(0,10)}</td>
+        {(['views','likes','comments','shares'] as const).map(key => <td key={key}>{format(item[key],lang)}</td>)}</tr>)}
+      {!data?.items.length && <tr><td className="table-empty" colSpan={7}>{t('Keine Inhalte im ausgewählten Zeitraum','No content in the selected range')}</td></tr>}
+    </tbody></table></div>
+    {(page > 1 || (data?.count ?? 0) > 30) && <div className="inline pagination">
+      <button className="button secondary" disabled={page === 1} onClick={() => setPage(page-1)}>{t('Zurück','Previous')}</button>
+      <span>{page} / {Math.max(1,Math.ceil((data?.count ?? 0)/30))}</span><button className="button secondary" disabled={(data?.count ?? 0) <= page*30} onClick={() => setPage(page+1)}>{t('Weiter','Next')}</button></div>}
+    {detail && <Dialog title={detail.title} onClose={() => setDetail(undefined)}><p>{detail.platform} · {detail.kind} · {detail.published.slice(0,10)}</p>
+      <dl className="detail-grid">{(['views','likes','comments','shares'] as const).map(key => <div key={key}><dt>{metricLabel(key,lang)}</dt><dd>{format(detail[key],lang)}</dd></div>)}</dl>
+      <ContentSamples contentId={detail.id} t={t} lang={lang} version={version}/>
+      {isSafeUrl(detail.url) && <a className="button secondary" href={detail.url} target="_blank" rel="noreferrer"><ExternalLink size={16}/>{t('Auf Plattform ansehen','Open on platform')}</a>}</Dialog>}
+    {add && <Dialog title={t('Inhalt erfassen','Record content')} onClose={() => setAdd(false)}><form className="form-grid" onSubmit={async event => {
+      const data = form(event);
+      if (await operate(() => api('/contents','POST',{accountId:field(data,'account'),title:field(data,'title'),kind:field(data,'kind'),
+        published:field(data,'published'),url:field(data,'url'),views:optionalNumber(data,'views'),likes:optionalNumber(data,'likes'),
+        comments:optionalNumber(data,'comments'),shares:optionalNumber(data,'shares')}),t('Inhalt gespeichert','Content saved'))) setAdd(false);
+    }}>
+      <label className="wide">Account<select name="account" required><option value="">{t('Account wählen','Select account')}</option><AccountOptions state={state}/></select></label>
+      <label className="wide">{t('Titel','Title')}<input name="title" required maxLength={120}/></label>
+      <label>{t('Typ','Type')}<select name="kind">{['Post','Video','Reel','Short','Story'].map(key => <option key={key}>{key}</option>)}</select></label>
+      <label>{t('Veröffentlicht','Published')}<input name="published" type="date" defaultValue={today()} required/></label>
+      <label className="wide">{t('Link (optional)','Link (optional)')}<input name="url" type="url"/></label>
+      {(['views','likes','comments','shares'] as const).map(key => <label key={key}>{metricLabel(key,lang)}<input name={key} type="number" min="0"/></label>)}
+      <button className="button primary wide">{t('Speichern','Save')}</button>
+    </form></Dialog>}
+  </section>;
+}
+
+function ContentSamples({contentId,t,lang,version}:{contentId:string;t:Translate;lang:Language;version:number}) {
+  const {data} = useResource<Array<Pick<Content,'views'|'likes'|'shares'|'comments'> & {day:string}>>('/contents/'+contentId+'/samples',version);
+  if (!data?.length) return <p className="muted">{t('Keine historischen Messpunkte vorhanden','No historical snapshots available')}</p>;
+  const fields = ['views','likes','comments','shares'] as const;
+  return <div className="table-scroll history"><table><thead><tr><th>{t('Messdatum','Observed on')}</th>
+    {fields.map(key => <th key={key}>{metricLabel(key,lang)}</th>)}</tr></thead><tbody>
+      {data.map(sample => <tr key={sample.day}><td>{sample.day}</td>{fields.map(key => <td key={key}>{format(sample[key],lang)}</td>)}</tr>)}
+  </tbody></table></div>;
+}
+
+export function ConnectionsPage({state,t,operate,query,version}:Props) {
+  const [setup,setSetup] = useState<Platform>();
+  const [connect,setConnect] = useState<Account>();
+  const [logs,setLogs] = useState<string>();
+  const [loading,setLoading] = useState<string>();
+  const results = useResource<Array<{time:string;status:string;message:string}>>(logs ? '/accounts/'+logs+'/logs' : '/notices',version);
+  return <>
+    <div className="provider-grid">{state.supported.map(provider => <section key={provider} className="panel provider"><PlatformIcon platform={provider}/>
+      <div><h3>{provider}</h3><span className="muted">{state.connectors[provider] ? t('App eingerichtet','App configured') : t('OAuth-App erforderlich','OAuth app required')}</span></div>
+      <button className="icon-btn" title={t('OAuth konfigurieren','Configure OAuth')} onClick={() => setSetup(provider)}><Settings2 size={18}/></button>
+    </section>)}</div>
+    <section className="panel section-panel">
+      <div className="panel-title"><div><h2>{t('Account-Verbindungen','Account connections')}</h2><p>{t('Offizielle Anmeldung, letzter Abruf und Fehlerprotokoll','Official authorization, last sync, and error log')}</p></div><Cable size={21}/></div>
+      <div className="table-scroll"><table><thead><tr><th>Account</th><th>Status</th><th>{t('Letzter Abruf','Last sync')}</th><th>{t('Nächster Abruf','Next sync')}</th><th>{t('Aktionen','Actions')}</th></tr></thead><tbody>
+        {state.accounts.filter(account => !account.demo).map(account => <tr key={account.id}><td><div className="inline"><PlatformIcon platform={account.platform}/>
+          <div><b>{account.handle}</b><small>{account.customer} · {account.platform}</small></div></div></td><td>
+          <span className={'badge '+(account.connectionStatus === 'connected'?'good':'')}>{account.connectionStatus === 'connected' ? t('Verbunden','Connected')
+            : account.connectionStatus === 'error' ? t('Fehler','Error') : t('Import','Import')}</span>
+          {account.connectionError && <small className="error-text">{account.connectionError}</small>}
+          {account.quota && <small title={account.quota}>{t('API-Auslastung verfügbar','API usage available')}</small>}</td>
+          <td>{account.lastSync?.slice(0,16).replace('T',' ') ?? '—'}</td><td>{account.nextSync?.slice(0,16).replace('T',' ') ?? '—'}</td><td><div className="inline">
+            {state.supported.includes(account.platform) && <button className="button secondary small-btn" onClick={() => state.connectors[account.platform] ? setConnect(account) : setSetup(account.platform)}>{t('Anmelden','Sign in')}</button>}
+            {account.connectionStatus && <><button className="icon-btn" title={t('Jetzt abrufen','Sync now')} disabled={loading === account.id} onClick={async () => {
+              setLoading(account.id);
+              await operate(() => api('/accounts/'+account.id+'/sync','POST',{start:query.start,end:query.end}),
+                t('Abruf abgeschlossen','Sync completed'));
+              setLoading(undefined);
+            }}><RefreshCw size={17}/></button><button className="text-btn" onClick={() => setLogs(account.id)}>{t('Protokoll','Log')}</button>
+            <button className="icon-btn" title={t('Verbindung trennen','Disconnect')} onClick={() => void operate(() => api('/accounts/'+account.id+'/disconnect','POST',{}),t('Verbindung getrennt','Disconnected'))}><X size={16}/></button></>}</div></td></tr>)}
+        {!state.accounts.some(account => !account.demo) && <tr><td colSpan={5} className="table-empty">{t('Lege zuerst ein echtes Kundenprofil mit Plattform-Account an.','Create a real customer and platform account first.')}</td></tr>}
+      </tbody></table></div>
+    </section>
+    {setup && <Dialog title={setup+' · OAuth'} onClose={() => setSetup(undefined)}><form className="form-grid" onSubmit={async event => {
+      const data = form(event);
+      if (await operate(() => api('/providers/'+setup,'PUT',{clientId:field(data,'clientId'),clientSecret:field(data,'clientSecret'),
+        redirect:field(data,'redirect') || undefined,graphVersion:field(data,'graphVersion') || undefined,
+        monetary:data.has('monetary'),demographics:data.has('demographics')}),
+        t('App-Zugang gespeichert','App credentials saved'))) setSetup(undefined);
+    }}><p className="muted wide">{setup === 'Instagram' ? t('Facebook Login für professionelle Instagram-Konten mit verknüpfter Facebook-Seite.','Facebook Login for professional Instagram accounts linked to a Facebook Page.')
+      : t('Registriere eine App beim Anbieter und hinterlege die erlaubte lokale Rückrufadresse.','Register an app with the provider and allow the local callback address.')}</p>
+      <label>Client ID<input name="clientId" required autoComplete="off"/></label><label>Client Secret<input type="password" name="clientSecret" required autoComplete="new-password"/></label>
+      <label className="wide">{t('Lokaler Rückruf (optional)','Local callback (optional)')}<input name="redirect" type="url" placeholder={location.origin+'/api/oauth/callback/'+setup}/></label>
+      {(setup === 'Instagram' || setup === 'Facebook') && <label>Graph API<input name="graphVersion" placeholder="v24.0"/></label>}
+      {setup === 'YouTube' && <label className="choice wide"><input name="monetary" type="checkbox"/>{t('Monetarisierungs-Statistiken anfragen','Request monetization statistics')}</label>}
+      {setup === 'YouTube' && <label className="choice wide"><input name="demographics" type="checkbox"/>{t('Aggregierte Zielgruppendaten abrufen','Fetch aggregate audience data')}</label>}
+      <button className="button primary wide">{t('Speichern','Save')}</button></form></Dialog>}
+    {connect && <Dialog title={t('Verbinden','Connect')+' · '+connect.platform} onClose={() => setConnect(undefined)}>
+      <form className="form-grid" onSubmit={event => {const data = form(event);void operate(async () => {
+        const response = await api<{url:string}>('/accounts/'+connect.id+'/connect','POST',{assetId:field(data,'asset') || undefined});
+        location.assign(response.url);
+      });}}>
+        <label className="wide">{t('Offizielle Konto-/Seiten-ID bei mehreren zulässigen Assets','Official account or page ID if multiple assets are eligible')}<input name="asset" placeholder={t('Optional','Optional')}/></label>
+        <button className="button primary wide"><ExternalLink size={16}/>{t('Weiter zur Plattform','Continue to platform')}</button>
+      </form></Dialog>}
+    {logs && <Dialog title={t('Abrufprotokoll','Sync log')} onClose={() => setLogs(undefined)}><div className="stack">
+      {results.loading ? t('Lädt …','Loading…') : !results.data?.length ? t('Keine Einträge','No entries')
+        : results.data.map((log,index) => <div className="inline" key={index}><CircleCheck size={15}/><span>{log.time.slice(0,16)} · {log.status}<small>{log.message}</small></span></div>)}</div></Dialog>}
+  </>;
+}

@@ -1,6 +1,10 @@
 # Entwicklungsroadmap
 
-Die folgenden Phasen bauen aufeinander auf. OAuth- und Kontoprüfungen können parallel zum lokalen MVP laufen, sobald passende Testzugänge und die Freigabe vorliegen. Diese Revision dokumentiert die bestätigten Produktentscheidungen und die nächsten fachlichen Prüfungen.
+Die folgenden Phasen bauen aufeinander auf. OAuth- und Kontoprüfungen können parallel zum lokalen MVP laufen, sobald passende Testzugänge vorliegen.
+
+## Umsetzungsstand
+
+Der erste lokale Stand enthält den Arbeitsablauf von Kundenprofilen und Import bis Dashboard, PDF-Archiv und Backup. Adapter für YouTube, Instagram, Facebook und TikTok sind vorhanden. Plattformfreigaben, echte OAuth-Konten und SMTP-Versand bleiben separat abzunehmen. Das in der Planung beschriebene volle Metrikspektrum je Plattform, Zeitzonenpläne, erweiterte Rückfüllung und Mehrbenutzerbetrieb sind spätere Schritte.
 
 | Phase | Priorität und Umfang | Voraussetzung | Abnahme |
 |---|---|---|---|

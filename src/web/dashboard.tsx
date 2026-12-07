@@ -1,0 +1,184 @@
+import { useState } from 'react';
+import { Activity, ArrowDownToLine, ArrowRight, BarChart3, CalendarDays, ChevronDown, Eye, Heart, MessageSquare, Settings2, Share2, Users, ChartNoAxesCombined, CircleHelp } from 'lucide-react';
+import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, Pie, PieChart, Cell } from 'recharts';
+import { dashboardRange, dayOffset, defaults, metricLabel, metrics, platforms, sourceLabel, today, type Analysis, type Chart, type Customer, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
+import { amount, Change, colors, Coverage, Dialog, format, PlatformIcon, shortDate, useResource, type Translate } from './ui.tsx';
+
+const kpiIcons = {views:Eye,likes:Heart,comments:MessageSquare,shares:Share2,followers:Users,impressions:BarChart3,
+  reach:Users,watchMinutes:Activity,retention:Activity,revenue:ChartNoAxesCombined,engagement:Heart};
+
+export function FilterBar({query,setQuery,customers,accounts,lang,t}:{query:Query;setQuery:(query:Query)=>void;customers:Customer[];
+    accounts:Array<{id:string;customerId:string;handle:string;platform:Platform}>;lang:Language;t:Translate}) {
+  const [open,setOpen] = useState(false);
+  const end = dayOffset(today(),-1);
+  function preset(value:string) {
+    if (value === 'custom') { setOpen(true); return; }
+    if (value === 'default') { setQuery({...query,...dashboardRange(),compareStart:undefined,compareEnd:undefined}); return; }
+    if (value === 'month' || value === 'year') {
+      const now = today(), bound = (year: number, month: number) => new Date(Date.UTC(year,month,1)).toISOString().slice(0,10);
+      const y = Number(now.slice(0,4)), m = Number(now.slice(5,7)) - 1;
+      const start = value === 'month' ? bound(y,m-1) : bound(y-1,0);
+      const stop = dayOffset(value === 'month' ? bound(y,m) : bound(y,0),-1);
+      const compareStart = value === 'month' ? bound(y,m-2) : bound(y-2,0);
+      setQuery({...query,start,end:stop,compareStart,compareEnd:dayOffset(start,-1)});
+      return;
+    }
+    setQuery({...query,start:dayOffset(end,1-Number(value)),end,compareStart:undefined,compareEnd:undefined});
+  }
+  return <div className="filters">
+    <label className="select-shell"><Users size={15}/><select aria-label={t('Kunde','Customer')} value={query.customerId ?? ''} onChange={event => setQuery({...query,customerId:event.target.value || undefined,accountId:undefined})}>
+      <option value="">{t('Alle Kunden','All customers')}</option>{customers.map(customer => <option value={customer.id} key={customer.id}>{customer.name}</option>)}
+    </select><ChevronDown size={13}/></label>
+    <label className="select-shell"><GlobeIcon/><select aria-label={t('Plattform','Platform')} value={query.platform ?? ''} onChange={event => setQuery({...query,platform:(event.target.value || undefined) as Platform | undefined,accountId:undefined})}>
+      <option value="">{t('Alle Plattformen','All platforms')}</option>{platforms.map(platform => <option key={platform}>{platform}</option>)}</select><ChevronDown size={13}/></label>
+    <label className="select-shell account-filter"><select aria-label={t('Account','Account')} value={query.accountId ?? ''} onChange={event => setQuery({...query,accountId:event.target.value || undefined})}>
+      <option value="">{t('Alle Accounts','All accounts')}</option>{accounts.filter(account => (!query.customerId || account.customerId === query.customerId) && (!query.platform || account.platform === query.platform))
+        .map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select><ChevronDown size={13}/></label>
+    <div className="filter-spacer"/>
+    <label className="select-shell date-select"><CalendarDays size={15}/><select aria-label={t('Zeitraum','Date range')} value="" onChange={event => preset(event.target.value)}>
+      <option value="" disabled>{shortDate(query.start,lang)} – {shortDate(query.end,lang)}</option>
+      <option value="1">{t('Letzter Tag','Last day')}</option><option value="2">{t('Letzte 2 Tage','Last 2 days')}</option>
+      <option value="7">{t('Letzte 7 Tage','Last 7 days')}</option><option value="default">{t('Letzte 30 Tage','Last 30 days')}</option>
+      <option value="90">{t('Letzte 90 Tage','Last 90 days')}</option><option value="month">{t('Letzter Monat','Last month')}</option>
+      <option value="year">{t('Letztes Jahr','Last year')}</option><option value="custom">{t('Benutzerdefiniert','Custom dates')}</option>
+    </select><ChevronDown size={13}/></label>
+    {open && <Dialog title={t('Zeiträume vergleichen','Compare date ranges')} onClose={() => setOpen(false)}>
+      <form className="form-grid" onSubmit={event => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        setQuery({...query,start:String(data.get('start')),end:String(data.get('end')),
+          compareStart:String(data.get('compareStart') || '') || undefined, compareEnd:String(data.get('compareEnd') || '') || undefined,
+          compareCustomerId:String(data.get('compareCustomer') || '') || undefined,
+          compareAccountId:String(data.get('compareAccount') || '') || undefined,
+          comparePlatform:(String(data.get('comparePlatform') || '') || undefined) as Platform | undefined});
+        setOpen(false);
+      }}>
+        <label>{t('Beginn','Start')}<input name="start" type="date" defaultValue={query.start} required/></label>
+        <label>{t('Ende','End')}<input name="end" type="date" defaultValue={query.end} required/></label>
+        <label>{t('Vergleich ab','Compare from')}<input name="compareStart" type="date" defaultValue={query.compareStart}/></label>
+        <label>{t('Vergleich bis','Compare until')}<input name="compareEnd" type="date" defaultValue={query.compareEnd}/></label>
+        <label>{t('Vergleichskunde','Comparison customer')}<select name="compareCustomer" defaultValue={query.compareCustomerId ?? ''}>
+          <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
+          {customers.map(customer => <option value={customer.id} key={customer.id}>{customer.name}</option>)}</select></label>
+        <label>{t('Vergleichsplattform','Comparison platform')}<select name="comparePlatform" defaultValue={query.comparePlatform ?? ''}>
+          <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
+          {platforms.map(platform => <option key={platform}>{platform}</option>)}</select></label>
+        <label className="wide">{t('Vergleichsaccount','Comparison account')}<select name="compareAccount" defaultValue={query.compareAccountId ?? ''}>
+          <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
+          {accounts.map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
+        <button className="button primary wide">{t('Anwenden','Apply')}</button>
+      </form>
+    </Dialog>}
+  </div>;
+}
+function GlobeIcon() { return <Activity size={15}/>; }
+
+export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Language;t:Translate;onNav:(page:string)=>void;search:string}) {
+  const [selected,setSelected] = useState<Metric[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('tracker-kpis') || 'null');
+      if (Array.isArray(saved) && saved.length && saved.every(item => Object.hasOwn(metrics,item))) return saved;
+    } catch { /* default */ }
+    return defaults;
+  });
+  const [chart,setChart] = useState<Chart>(() => localStorage.getItem('tracker-chart') === 'bar' ? 'bar' : 'area');
+  const [active,setActive] = useState<Metric>('views');
+  const [edit,setEdit] = useState(false);
+  const [sort,setSort] = useState<'views'|'likes'|'followers'>('views');
+  const distributed = (data?.byPlatform ?? []).filter(item => item.complete && item.value !== null);
+  const distribution = distributed.length === data?.byPlatform.length ? distributed : [];
+  const total = distribution.reduce((sum,item) => sum + (item.value ?? 0),0);
+  const rows = [...(data?.accounts ?? [])].filter(account => [account.handle,account.customer,account.platform].join(' ').toLowerCase().includes(search.toLowerCase()))
+    .sort((a,b) => (b[sort].value ?? -1) - (a[sort].value ?? -1));
+  const chartData = data?.series ?? [];
+  const hasSeries = chartData.some(point => point[active] != null);
+  return <>
+    <div className="section-title"><h2>{t('Kennzahlen im Überblick','Key metrics')}</h2><button className="text-btn" onClick={() => setEdit(true)}><Settings2 size={16}/>{t('Anpassen','Customize')}</button></div>
+    {(data?.query.compareAccountId || data?.query.compareCustomerId || data?.query.comparePlatform) && <p className="comparison-note muted">
+      {t('Karten verwenden den gewählten Vergleichsbereich. Die Plattformtabelle vergleicht jeden Account mit seiner eigenen Historie.',
+        'Cards use the selected comparison scope. The platform table compares each account with its own history.')}</p>}
+    <div className="stats-grid">{selected.map((metric,index) => {
+      const stat = data?.summary[metric], Icon = kpiIcons[metric];
+      return <button className="stat-card" key={metric} onClick={() => setActive(metric)} data-active={active === metric}>
+        <div className="stat-top"><span className={'stat-icon tone-'+(index%4)}><Icon size={19}/></span><Change stat={stat} lang={lang} t={t}/></div>
+        <span className="stat-label">{metricLabel(metric,lang)}</span><strong>{amount(stat,metric,lang,true)}</strong>
+        <Coverage stat={stat} t={t}/>
+      </button>;
+    })}</div>
+    <div className="chart-grid">
+      <section className="panel chart-panel">
+        <div className="panel-title"><div><h2>{t('Performance-Verlauf','Performance over time')}</h2><p>{t('Tägliche Entwicklung im ausgewählten Zeitraum','Daily performance in the selected range')}</p></div>
+          <div className="chart-controls"><select aria-label={t('Aktive Kennzahl','Active metric')} value={active} onChange={event => setActive(event.target.value as Metric)}>
+            {(Object.keys(metrics) as Metric[]).map(metric => <option key={metric} value={metric}>{metricLabel(metric,lang)}</option>)}</select>
+            <div className="segmented"><button type="button" title={t('Linie','Line')} className={chart==='area'?'selected':''} onClick={() => {setChart('area');localStorage.setItem('tracker-chart','area');}}><ChartNoAxesCombined size={16}/></button>
+              <button type="button" title={t('Balken','Bars')} className={chart==='bar'?'selected':''} onClick={() => {setChart('bar');localStorage.setItem('tracker-chart','bar');}}><BarChart3 size={16}/></button></div></div></div>
+        <div className="chart-area">
+          {hasSeries ? <ResponsiveContainer width="100%" height="100%">
+            {chart === 'area' ? <AreaChart data={chartData} margin={{top:12,right:14,left:-20,bottom:0}}>
+              <defs><linearGradient id="chartTint" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#7958ed" stopOpacity={0.29}/><stop offset="100%" stopColor="#7958ed" stopOpacity={0.01}/></linearGradient></defs>
+              <CartesianGrid vertical={false} stroke="var(--line)" strokeDasharray="4 4"/>
+              <XAxis dataKey="day" tickFormatter={day => shortDate(day,lang)} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
+              <YAxis tickFormatter={value => format(value,lang,true)} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
+              <Tooltip labelFormatter={value => shortDate(String(value),lang)} formatter={value => [format(Number(value),lang),metricLabel(active,lang)]} contentStyle={{background:'var(--panel)',borderColor:'var(--line)',borderRadius:10}}/>
+              <Area type="monotone" dataKey={active} stroke="#7958ed" strokeWidth={2.6} fill="url(#chartTint)" isAnimationActive={false} connectNulls={false} dot={chartData.length === 1}/>
+            </AreaChart> : <BarChart data={chartData} margin={{top:12,right:14,left:-20,bottom:0}}>
+              <CartesianGrid vertical={false} stroke="var(--line)" strokeDasharray="4 4"/>
+              <XAxis dataKey="day" tickFormatter={day => shortDate(day,lang)} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
+              <YAxis tickFormatter={value => format(value,lang,true)} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
+              <Tooltip labelFormatter={value => shortDate(String(value),lang)} formatter={value => [format(Number(value),lang),metricLabel(active,lang)]} contentStyle={{background:'var(--panel)',borderColor:'var(--line)',borderRadius:10}}/>
+              <Bar dataKey={active} fill="#7958ed" radius={[4,4,0,0]} isAnimationActive={false}/>
+            </BarChart>}
+          </ResponsiveContainer> : <div className="empty-chart"><Activity size={26}/><span>{t('Keine vollständigen Tageswerte im Zeitraum','No complete daily values in this range')}</span></div>}
+        </div>
+        <div className="chart-note"><Coverage stat={data?.summary[active]} t={t}/>{!!data?.summary[active].sources.length && <span>{t('Quellen','Sources')}: {data.summary[active].sources.map(source => sourceLabel(source,lang)).join(', ')}</span>}</div>
+      </section>
+      <section className="panel distribution">
+        <div className="panel-title"><div><h2>{t('Plattform-Mix','Platform mix')}</h2><p>{t('Anteil an erfassten Aufrufen','Share of recorded views')}</p></div><CircleHelp size={17} className="muted"><title>{t('Plattformen zählen Aufrufe unterschiedlich.','Platforms count views differently.')}</title></CircleHelp></div>
+        {total > 0 ? <>
+          <div className="donut">
+            <ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={distribution} dataKey="value" nameKey="name" innerRadius="70%" outerRadius="97%"
+              startAngle={90} endAngle={-270} paddingAngle={4} cornerRadius={5} isAnimationActive={false} stroke="none">
+              {distribution.map(item => <Cell key={item.name} fill={colors[item.name]}/>)}</Pie></PieChart></ResponsiveContainer>
+            <div className="donut-value"><strong>{format(total,lang,true)}</strong><span>{t('Aufrufe','Views')}</span></div>
+          </div>
+          <div className="legend">{distribution.map(item => <div key={item.name}><i style={{background:colors[item.name]}}/><span>{item.name}</span><b>{format(item.value!/total*100,lang)}%</b></div>)}</div>
+        </> : <div className="empty-chart"><BarChart3 size={25}/><span>{t('Keine vollständige Verteilung verfügbar','No complete distribution available')}</span></div>}
+      </section>
+    </div>
+    <section className="panel accounts-overview">
+      <div className="panel-title"><div><h2>{t('Plattformübersicht','Platform overview')}</h2><p>{t('Accounts und Kennzahlen im direkten Vergleich','Compare accounts and their metrics')}</p></div>
+        <button className="text-btn" onClick={() => onNav('customers')}>{t('Alle Accounts','All accounts')}<ArrowRight size={15}/></button></div>
+      <div className="table-scroll"><table><thead><tr><th>{t('Plattform','Platform')}</th><th>{t('Kunde','Customer')}</th>
+        {(['views','likes','followers'] as const).map(metric => <th key={metric}><button className="sort-btn" onClick={() => setSort(metric)}>{metricLabel(metric,lang)}{sort === metric && <ChevronDown size={12}/>}</button></th>)}
+        <th>{t('Wachstum','Growth')}</th></tr></thead><tbody>
+        {rows.map(account => <tr key={account.id}><td><div className="inline"><PlatformIcon platform={account.platform}/><div><b>{account.platform}</b><small>{account.handle}</small></div></div></td>
+          <td>{account.customer}</td><td>{amount(account.views,'views',lang)}</td><td>{amount(account.likes,'likes',lang)}</td>
+          <td>{amount(account.followers,'followers',lang)}</td><td><Change stat={account.views} lang={lang} t={t}/></td></tr>)}
+        {rows.length === 0 && <tr><td colSpan={6} className="table-empty">{t('Keine Accounts in dieser Auswahl','No accounts in this selection')}</td></tr>}
+      </tbody></table></div>
+    </section>
+    {data?.query.accountId && data.accounts[0]?.platform === 'YouTube'
+      && <Audience accountId={data.query.accountId} query={data.query} lang={lang} t={t}/>}
+    {edit && <Dialog title={t('Kennzahlen anpassen','Customize metrics')} onClose={() => setEdit(false)}>
+      <div className="choice-grid">{(Object.keys(metrics) as Metric[]).map(metric => <label className="choice" key={metric}>
+        <input type="checkbox" checked={selected.includes(metric)} onChange={event => {
+          const next = event.target.checked ? [...selected,metric] : selected.filter(item => item !== metric);
+          if (!next.length) return;
+          setSelected(next);localStorage.setItem('tracker-kpis',JSON.stringify(next));
+        }}/>{metricLabel(metric,lang)}</label>)}</div>
+      <button className="button primary" onClick={() => setEdit(false)}><ArrowDownToLine size={16}/>{t('Fertig','Done')}</button>
+    </Dialog>}
+  </>;
+}
+
+function Audience({accountId,query,lang,t}:{accountId:string;query:Query;lang:Language;t:Translate}) {
+  const {data} = useResource<Array<{age:string;gender:string;percentage:number}>>(
+    '/accounts/'+accountId+'/audience?'+new URLSearchParams({start:query.start,end:query.end}),0);
+  return <section className="panel section-panel history"><div className="panel-title"><div><h2>{t('Zielgruppe','Audience')}</h2>
+    <p>{t('YouTube · erfasster Anteil nach Alter und Geschlecht','YouTube · recorded share by age and gender')}</p></div></div>
+    {data?.length ? <div className="table-scroll"><table><thead><tr><th>{t('Alter','Age')}</th><th>{t('Geschlecht','Gender')}</th>
+      <th>{t('Anteil','Share')}</th></tr></thead><tbody>{data.map(item => <tr key={item.age+'-'+item.gender}>
+        <td>{item.age.replace(/^age/,'')}</td><td>{item.gender}</td><td>{format(item.percentage,lang)}%</td></tr>)}</tbody></table></div>
+      : <p className="muted">{t('Keine Zielgruppendaten für diesen Account und Zeitraum verfügbar.','No audience data available for this account and range.')}</p>}
+  </section>;
+}

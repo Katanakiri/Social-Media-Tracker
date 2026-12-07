@@ -2,7 +2,7 @@
 
 ## Projektphase
 
-Der aktuelle Stand ist eine vertiefte Planung. Die bestätigten Produktentscheidungen stehen in [ROADMAP.md](ROADMAP.md#bestätigte-entscheidungen). Quellcode, Migrationen, Abhängigkeiten, Build-Konfiguration und Implementierungsproben benötigen die gesonderte Freigabe des Nutzers. Verwende den vorhandenen Checkout für die Aufgabe. Die Cloud-Aufgabe läuft in einer isolierten Umgebung. Erstelle einen separaten Git-Worktree nur bei ausdrücklicher Anforderung.
+Der Nutzer hat den Bau der ersten lokalen Webanwendung freigegeben. Die bestätigten Produktentscheidungen stehen in [ROADMAP.md](ROADMAP.md#bestätigte-entscheidungen). Verwende den vorhandenen Checkout für die Aufgabe. Die Cloud-Aufgabe läuft in einer isolierten Umgebung. Erstelle einen separaten Git-Worktree nur bei ausdrücklicher Anforderung.
 
 ## Fachliche Leitplanken
 

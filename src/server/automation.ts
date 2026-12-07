@@ -1,0 +1,197 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import nodemailer from 'nodemailer';
+import { dayOffset, type Catchup, type Customer, type Metric, type ReportOptions } from '../shared/model.ts';
+import { analyze, accountList } from './analysis.ts';
+import { archiveReport } from './reports.ts';
+import { saveBackup } from './backup.ts';
+import { notice } from './store.ts';
+import type { SecretStore } from './secrets.ts';
+import type { Connectors } from './connectors.ts';
+
+export interface Rule {
+  id: string; kind: 'reports' | 'sync' | 'backup'; scope: 'global' | 'group' | 'customer'; target: string;
+  enabled: boolean; hour: number; every: number; mode: Catchup; templateId?: string; recipients: string[];
+  next: string; activated: string;
+}
+interface Job { id: string; ruleId: string; customerId: string; due: string; status: string; detail: string; reportId: string | null }
+export interface MailSettings { host: string; port: number; secure: boolean; user: string; password: string; from: string }
+
+export function ruleList(db: DatabaseSync) {
+  return db.prepare("SELECT payload FROM rules WHERE workspace='local'").all().map(row => JSON.parse(String(row.payload)) as Rule);
+}
+
+function atHour(value: string) { return value.slice(0,10) + 'T' + value.slice(11,13) + ':00:00.000Z'; }
+const addDays = (date: string, days: number) => dayOffset(date.slice(0,10),days) + date.slice(10);
+
+function reportWindow(template: ReportOptions, customerId: string, due: string): ReportOptions {
+  const duration = Math.round((Date.parse(template.end)-Date.parse(template.start))/86400000);
+  const end = dayOffset(due.slice(0,10),-1);
+  return {...template,customerId,accountId:undefined,start:dayOffset(end,-duration),end,compareStart:undefined,compareEnd:undefined,
+    compareCustomerId:undefined,compareAccountId:undefined,comparePlatform:undefined};
+}
+
+export function nextDue(now: Date, hour: number): string {
+  const next = new Date(now);
+  next.setUTCHours(hour,0,0,0);
+  if (next <= now) next.setUTCDate(next.getUTCDate()+1);
+  return next.toISOString();
+}
+
+export function inheritedRule(rules: Rule[], customer: Customer, kind: Rule['kind']) {
+  const candidates = rules.filter(rule => rule.kind === kind);
+  return candidates.find(rule => rule.scope === 'customer' && rule.target === customer.id)
+    ?? candidates.find(rule => rule.scope === 'group' && rule.target === customer.group)
+    ?? candidates.find(rule => rule.scope === 'global');
+}
+
+export class Automation {
+  #db: DatabaseSync;
+  #secrets: SecretStore;
+  #connectors: Connectors;
+  #data: string;
+  #running = false;
+
+  constructor(db: DatabaseSync, secrets: SecretStore, connectors: Connectors, data: string) {
+    this.#db = db;
+    this.#secrets = secrets;
+    this.#connectors = connectors;
+    this.#data = data;
+  }
+
+  get paused() { return this.#db.prepare("SELECT payload FROM preferences WHERE workspace='local' AND name='schedulerPaused'").get()?.payload === 'true'; }
+
+  async deliver(reportId: string) {
+    const report = this.#db.prepare("SELECT title,pdf FROM reports WHERE workspace='local' AND id=?").get(reportId);
+    if (!report) throw new Error('Report not found');
+    const config = this.#secrets.get<MailSettings>('smtp');
+    if (!config) throw new Error('SMTP is not configured');
+    const recipients = this.#db.prepare("SELECT recipient FROM deliveries WHERE reportId=? AND status='queued'").all(reportId);
+    if (!recipients.length) throw new Error('No queued recipients');
+    const transport = nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,
+      requireTLS:!config.secure, ...(config.user ? {auth:{user:config.user,pass:config.password}} : {}),
+      connectionTimeout:15000,greetingTimeout:15000,socketTimeout:25000});
+    for (const {recipient} of recipients) {
+      this.#db.prepare("UPDATE deliveries SET status='uncertain' WHERE reportId=? AND recipient=? AND status='queued'").run(reportId,recipient);
+      try {
+        await transport.sendMail({from:config.from,to:String(recipient),subject:String(report.title),text:String(report.title),
+          attachments:[{filename:'report.pdf',content:Buffer.from(report.pdf as Uint8Array)}]});
+        this.#db.prepare("UPDATE deliveries SET status='sent' WHERE reportId=? AND recipient=?").run(reportId,recipient);
+      } catch {
+        notice(this.#db,'mail','An SMTP attempt could not be confirmed');
+      }
+    }
+    const incomplete = this.#db.prepare("SELECT 1 FROM deliveries WHERE reportId=? AND status!='sent'").get(reportId);
+    this.#db.prepare('UPDATE reports SET delivery=? WHERE id=?').run(incomplete ? 'uncertain' : 'sent',reportId);
+  }
+
+  async tick(now = new Date()) {
+    if (this.#running || this.paused) return;
+    this.#running = true;
+    try {
+      const current = atHour(now.toISOString());
+      const customers = this.#db.prepare("SELECT * FROM customers WHERE workspace='local' AND demo=0 ORDER BY id").all() as unknown as Customer[];
+      const rules = ruleList(this.#db);
+      for (const rule of rules) {
+        if (!rule.enabled || rule.next > current) continue;
+        const applicable = customers.filter(customer => inheritedRule(rules,customer,rule.kind)?.id === rule.id);
+        const dueDates = [];
+        for (let due = rule.next; due <= current && dueDates.length < 366; due = addDays(due,rule.every)) dueDates.push(due);
+        const storedTemplate = rule.kind === 'reports'
+          ? this.#db.prepare("SELECT payload FROM templates WHERE id=? AND workspace='local'").get(rule.templateId ?? '') : undefined;
+        const template = storedTemplate ? JSON.parse(String(storedTemplate.payload)) as ReportOptions : undefined;
+        for (const customer of applicable) {
+          const missedDates = dueDates.filter(due => due < current);
+          const latestMissed = rule.kind === 'reports' && rule.mode === 'latest' && template
+            ? missedDates.findLast(due => this.#hasReportData(reportWindow(template,customer.id,due))) : missedDates.at(-1);
+          for (const due of dueDates) {
+            const missed = due < current;
+            this.#db.prepare("INSERT OR IGNORE INTO jobs(id,ruleId,customerId,due,status) VALUES (?,?,?,?,'queued')")
+              .run(randomUUID(),rule.id,customer.id,due);
+            const job = this.#db.prepare('SELECT * FROM jobs WHERE ruleId=? AND customerId=? AND due=?')
+              .get(rule.id,customer.id,due) as unknown as Job;
+            if (job.status !== 'queued' && job.status !== 'running') continue;
+            try {
+              if (missed && (rule.mode === 'skip' || rule.kind === 'backup' && due !== latestMissed)) {
+                this.#db.prepare("UPDATE jobs SET status='skipped', detail='Catch-up rule' WHERE id=?").run(job.id);
+                continue;
+              }
+              this.#db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(job.id);
+              if (rule.kind === 'reports') {
+                if (!template) throw new Error('Report template missing');
+                await this.#report(rule,job,reportWindow(template,customer.id,due),missed,latestMissed);
+              }
+              if (rule.kind === 'sync') {
+                const end = dayOffset(due.slice(0,10),-1);
+                const accounts = accountList(this.#db,{customerId:customer.id}).filter(account => account.connectionStatus);
+                if (!accounts.length) throw new Error('No connected accounts');
+                const outcomes = await Promise.allSettled(accounts.map(account =>
+                  this.#connectors.sync(account.id,account.platform,dayOffset(end,1-rule.every),end,missed)));
+                const failures = outcomes.filter(outcome => outcome.status === 'rejected').length;
+                if (failures) throw new Error(failures + ' account syncs failed or cannot be backfilled');
+              }
+              if (rule.kind === 'backup') await saveBackup(this.#db,join(this.#data,'backups',due.slice(0,10)+'-'+rule.id+'.sqlite'));
+              this.#db.prepare("UPDATE jobs SET status='done' WHERE id=?").run(job.id);
+            } catch (error) {
+              const detail = error instanceof Error ? error.message : 'Automation failed';
+              this.#db.prepare("UPDATE jobs SET status='error',detail=? WHERE id=?").run(detail,job.id);
+              notice(this.#db,'automation',rule.kind + ' · ' + customer.name + ' · ' + detail);
+            }
+          }
+        }
+        const last = dueDates.at(-1);
+        if (last) {
+          const stored = this.#db.prepare('SELECT payload FROM rules WHERE id=?').get(rule.id);
+          if (stored && (JSON.parse(String(stored.payload)) as Rule).activated === rule.activated) {
+            rule.next = addDays(last,rule.every);
+            this.#db.prepare('UPDATE rules SET payload=? WHERE id=?').run(JSON.stringify(rule),rule.id);
+          }
+        }
+      }
+      this.checkGoals(now);
+    } finally { this.#running = false; }
+  }
+
+  #hasReportData(options: ReportOptions) {
+    const data = analyze(this.#db, options);
+    return options.metrics.some(metric => data.summary[metric].value !== null);
+  }
+
+  async #report(rule: Rule, job: Job, options: ReportOptions, missed: boolean, latestMissed?: string) {
+    const eligible = rule.recipients.length > 0 && this.#hasReportData(options);
+    const send = eligible && (!missed || rule.mode === 'all' || rule.mode === 'latest' && job.due === latestMissed);
+    const review = eligible && missed && rule.mode === 'review';
+    const id = await archiveReport(this.#db,options,review ? 'review' : send ? 'queued' : 'archived',job.id);
+    this.#db.prepare('UPDATE jobs SET reportId=? WHERE id=?').run(id,job.id);
+    for (const recipient of rule.recipients) {
+      if (send || review) this.#db.prepare("INSERT OR IGNORE INTO deliveries VALUES (?,?,'queued')").run(id,recipient);
+    }
+    const pending = this.#db.prepare("SELECT COUNT(*) AS count FROM deliveries WHERE reportId=? AND status='queued'").get(id);
+    if (send && Number(pending?.count)) {
+      try { await this.deliver(id); }
+      catch {
+        this.#db.prepare("UPDATE reports SET delivery='review' WHERE id=?").run(id);
+        throw new Error('SMTP is not configured. Report is awaiting manual approval.');
+      }
+    }
+  }
+
+  checkGoals(now = new Date()) {
+    const end = dayOffset(now.toISOString().slice(0,10),-1), start = dayOffset(end,-6);
+    const goals = this.#db.prepare(`SELECT g.*,c.name FROM goals g JOIN customers c ON c.id=g.customerId WHERE c.workspace='local'`)
+      .all() as unknown as Array<{id:string;customerId:string;metric:Metric;target:number;mode:string;active:number;name:string}>;
+    const cache = new Map<string,ReturnType<typeof analyze>>();
+    for (const goal of goals) {
+      const analysis = cache.get(goal.customerId) ?? analyze(this.#db,{customerId:goal.customerId,start,end});
+      cache.set(goal.customerId,analysis);
+      const metric = analysis.summary[goal.metric];
+      if (!metric.coverage.expected || metric.coverage.observed !== metric.coverage.expected) continue;
+      const value = goal.mode === 'change' ? metric.change : metric.value;
+      if (value === null) continue;
+      const active = goal.mode === 'change' ? Math.abs(value) >= goal.target : value >= goal.target;
+      if (active && !goal.active) notice(this.#db,goal.mode,goal.name + ' · ' + goal.metric + ' · ' + value.toFixed(2));
+      if (active !== !!goal.active) this.#db.prepare('UPDATE goals SET active=? WHERE id=?').run(active ? 1 : 0,goal.id);
+    }
+  }
+}

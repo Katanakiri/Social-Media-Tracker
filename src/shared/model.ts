@@ -1,0 +1,64 @@
+export const platforms = ['YouTube', 'Instagram', 'TikTok', 'Facebook', 'LinkedIn', 'X', 'Twitch', 'Threads', 'Other'] as const;
+export type Platform = typeof platforms[number];
+export type Language = 'de' | 'en';
+export const metrics = {
+  views: ['Aufrufe', 'Views', 'flow'],
+  likes: ['Likes', 'Likes', 'flow'],
+  comments: ['Kommentare', 'Comments', 'flow'],
+  shares: ['Geteilt', 'Shares', 'flow'],
+  followers: ['Follower', 'Followers', 'stock'],
+  impressions: ['Impressionen', 'Impressions', 'flow'],
+  reach: ['Reichweite', 'Reach', 'stock'],
+  watchMinutes: ['Wiedergabezeit (Min.)', 'Watch time (min)', 'flow'],
+  retention: ['Zuschauerbindung (%)', 'Audience retention (%)', 'stock'],
+  revenue: ['Geschätzte Erlöse', 'Estimated revenue', 'flow'],
+  engagement: ['Engagement-Rate', 'Engagement rate', 'derived'],
+} as const;
+export type Metric = keyof typeof metrics;
+export type Chart = 'area' | 'bar' | 'donut';
+export const defaults: Metric[] = ['views', 'likes', 'comments', 'shares'];
+export const statuses = ['observed', 'missing', 'pending', 'restricted', 'unavailable'] as const;
+export type Status = typeof statuses[number];
+export type Source = 'api' | 'import' | 'manual' | 'demo';
+export interface Customer { id: string; name: string; group: string; logo: string | null; color: string; demo: number }
+export interface Account {
+  id: string; customerId: string; platform: Platform; handle: string; demo: number;
+  lastSync: string | null; connectionStatus: string | null; connectionError: string | null;
+  nextSync?: string | null; quota: string | null;
+}
+export interface Observation {
+  accountId: string; day: string; metric: Exclude<Metric, 'engagement'>; value: number | null;
+  status: Status; currency: string; source: Source;
+}
+export interface Content {
+  id: string; accountId: string; title: string; kind: string; published: string;
+  url: string; views: number | null; likes: number | null; comments: number | null; shares: number | null;
+}
+export interface Query {
+  start: string; end: string; compareStart?: string; compareEnd?: string;
+  customerId?: string; platform?: Platform; accountId?: string;
+  compareCustomerId?: string; comparePlatform?: Platform; compareAccountId?: string;
+}
+export interface Summary {
+  value: number | null; previous: number | null; difference: number | null; change: number | null; currency: string;
+  limitation?: 'mixedCurrency' | 'nonAdditive';
+  coverage: { observed: number; expected: number; missing: number; pending: number; restricted: number; unavailable: number };
+  sources: Source[];
+}
+export interface Analysis {
+  query: Query; summary: Record<Metric, Summary>; series: Array<{ day: string } & Partial<Record<Metric, number | null>>>;
+  accounts: Array<Account & { customer: string; views: Summary; likes: Summary; followers: Summary }>;
+  byPlatform: Array<{ name: Platform; value: number | null; complete: boolean }>;
+}
+export const catchupModes = ['archive', 'latest', 'all', 'review', 'skip'] as const;
+export type Catchup = typeof catchupModes[number];
+export interface ReportOptions extends Query { title: string; metrics: Metric[]; chart: Chart; color: string; language: Language; layout: 'standard' | 'compact' }
+export interface ReportTemplate extends ReportOptions { id: string }
+export interface Report { id: string; title: string; start: string; end: string; created: string; delivery: string }
+export const dayOffset = (day: string, offset: number) => new Date(Date.parse(day + 'T00:00:00Z') + offset * 86400000).toISOString().slice(0, 10);
+export const today = () => new Date().toISOString().slice(0, 10);
+export const dashboardRange = (): Query => ({ start: dayOffset(today(), -30), end: dayOffset(today(), -1) });
+export const metricLabel = (metric: Metric, language: Language) => metrics[metric][language === 'de' ? 0 : 1];
+export const sourceLabel = (source: Source, language: Language) => ({
+  api:'API', demo:'Demo', import:'Import', manual:language === 'de' ? 'Manuell' : 'Manual',
+})[source];

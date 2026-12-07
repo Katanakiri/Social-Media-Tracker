@@ -1,15 +1,21 @@
 # Architektur und Datenmodell
 
+## Aktueller Implementierungsstand
+
+Ein TypeScript-Paket enthält den React-Client, den lokalen Fastify-Prozess und gemeinsam verwendete Verträge unter `src/`. Die Datenbank verwendet `node:sqlite` aus Node 24 und SQL-Migrationen, damit für Windows kein separates natives npm-Datenbankmodul gebaut werden muss. Recharts rendert das Dashboard. PDFKit zeichnet Berichte und Diagramme lokal, und die Vorschau zeigt das erzeugte PDF. Dadurch entfällt Chromium als Abhängigkeit der Auslieferung.
+
+Der Code setzt die Einzelplatzgrenze mit einem Arbeitsbereich und einer lokalen Betreiberkennung um. Rollen, Benutzersitzungen und sichere Bereitstellung im Netzwerk sind Ausbauphasen. Der Scheduler nutzt SQLite, einen einzelnen Prozess und feste UTC-Tagesintervalle. Die folgenden Abschnitte beschreiben den fachlichen Entwurf. Ausbauschritte wie granularere Zeitpläne, differenzierte Berechtigungen und erweiterte Plattformberichte bleiben Teil der Roadmap.
+
 ## 1. Tech-Stack
 
 | Bereich | Empfehlung | Begründung |
 |---|---|---|
 | Sprache und Laufzeit | TypeScript im strikten Modus, Node.js 24 LTS, npm-Workspaces mit Lockfile | Gemeinsame Typen und ein Toolchain-Workflow für Windows und Linux. Unterstützte Node-, Paket- und Browser-Versionen nach dem Windows-Test konkret festschreiben. |
 | Backend | Fastify, REST unter `/api/v1`, JSON-Schema-Validierung und OpenAPI | Kleiner HTTP-Prozess mit klaren Eingabe- und Ausgabegrenzen. Im Auslieferungsbetrieb liefert derselbe Prozess das gebaute Frontend aus. |
-| Frontend | React, Vite, React Router, TanStack Query, CSS-Variablen, i18next und `Intl` | Getrennte Routen für Dashboard, Inhalte, Reports und Einstellungen. Zentraler Abfragecache, konsistente Übersetzungen, Design-Tokens für Light/Dark. |
-| Diagramme | Apache ECharts | Linien, Balken und Ringdiagramme mit gemeinsamen Diagrammdaten für Vorschau und PDF. Tabellenansicht als zugängliche Alternative. |
-| Datenbank | SQLite mit `better-sqlite3`, Drizzle und versionierten SQL-Migrationen | Transaktionen, Indizes und lokale Backups ohne separaten Datenbankdienst. Native Binärpakete und Datenträgerpfade für Windows x64 und später für die Zielhardware prüfen. |
-| PDF und Mail | HTML/CSS-Druckvorlagen, Playwright Chromium, Nodemailer für SMTP | Vorschau und PDF nutzen dasselbe Berichtsmodell. Lokale Schriften und Assets machen den Export offline möglich. Chromium ist die größte zusätzliche Laufzeitabhängigkeit und wird pro Zielsystem geprüft. |
+| Frontend | React, Vite, Hash-Navigation, CSS-Variablen und `Intl` | Getrennte Ansichten für Dashboard, Inhalte, Reports und Einstellungen. Einheitliche Formatierung und Design-Tokens für Light/Dark. |
+| Diagramme | Recharts | Linien, Balken und Ringdiagramme aus denselben fachlichen Zeitreihen und Plattformwerten wie das PDF. |
+| Datenbank | SQLite mit `node:sqlite` und versioniertem SQL | Transaktionen, Indizes und lokale Backups aus der Node-Laufzeit. Datenträgerpfade und Dateirechte auf Windows und später für die Zielhardware prüfen. |
+| PDF und Mail | PDFKit und Nodemailer für SMTP | Die Vorschau zeigt den PDF-Inhalt. Lokale Assets machen den PDF-Export offline möglich. |
 | Dateien und Tests | Dedizierter CSV-Parser, ExcelJS für XLSX, Vitest, Fastify-Injection und Playwright | Importfehler, Datenbanklogik und API-Verträge lassen sich isoliert testen. Browser-Tests decken die Hauptabläufe und PDF-Erstellung unter Windows und Linux ab. |
 
 Ein modularer Monolith vereinfacht Start, Updates und Backups. Ein separater PostgreSQL-Server erhöht den Betriebsaufwand und lohnt sich bei nachgewiesenem Bedarf an konkurrierenden Schreibprozessen oder mehreren Instanzen. Für den lokalen Einstieg ist SQLite ausreichend, sofern Messwerte gebündelt geschrieben und stark genutzte Abfragen indiziert werden. Ein Electron- oder Tauri-Wrapper wäre erst bei konkretem Bedarf an nativer Installation oder Systemintegration zu prüfen. Das erste Release wird über eine dokumentierte lokale Startsequenz betrieben.

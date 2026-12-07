@@ -27,6 +27,7 @@ export interface Account {
   id: string; customerId: string; platform: Platform; handle: string; demo: number;
   lastSync: string | null; connectionStatus: string | null; connectionError: string | null;
   nextSync?: string | null; quota: string | null; connectionLabel?: string | null;
+  externalId?: string | null; connectionImage?: string | null;
 }
 export interface Observation {
   accountId: string; day: string; metric: Exclude<Metric, 'engagement'>; value: number | null;

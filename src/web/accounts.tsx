@@ -15,6 +15,14 @@ function AccountOptions({state}:{state:State}) {
     {account.customer} · {account.platform} · {account.handle}</option>)}</>;
 }
 
+function connectionStatusLabel(account:Account,t:Translate) {
+  if (account.demo) return 'Demo';
+  if (account.connectionStatus === 'connected') return t('Verbunden','Connected');
+  if (account.connectionStatus === 'reauthorize') return t('Anmeldung erforderlich','Sign-in required');
+  if (account.connectionStatus === 'error') return t('Abruffehler','Sync error');
+  return t('Import','Import');
+}
+
 export function CustomerForm({customer,groups=[],t,operate,close}:{customer?:Customer;groups?:string[];t:Translate;operate:Operate;close:()=>void}) {
   const groupList = useId();
   const [logo,setLogo] = useState<string|null>(customer?.logo ?? null);
@@ -50,7 +58,7 @@ export function CustomersPage({state,t,operate,search,onDeleted}:{state:State;t:
   const [deleteCustomer,setDeleteCustomer] = useState<Customer>();
   const [deleting,setDeleting] = useState(false);
   const customers = state.customers.filter(customer => [customer.name,customer.group,...state.accounts.filter(account => account.customerId === customer.id)
-    .map(account => account.handle+' '+account.platform)].join(' ').toLowerCase().includes(search.toLowerCase()));
+    .map(account => [account.handle,account.connectionLabel,account.platform].join(' '))].join(' ').toLowerCase().includes(search.toLowerCase()));
   return <>
     <div className="client-grid">
       {customers.map(customer => {
@@ -61,14 +69,16 @@ export function CustomersPage({state,t,operate,search,onDeleted}:{state:State;t:
             <div><h2>{customer.name}</h2><p>{customer.group || t('Kundenprofil','Customer profile')}</p>
               {customer.email && <small>{customer.email}</small>}</div></div>
             <button type="button" className="icon-btn" title={t('Kunde bearbeiten','Edit customer')} onClick={() => setEdit(customer)}><Settings2 size={17}/></button></div>
-          <div className="account-list">{accounts.map(account => <div className="account-line" key={account.id}><PlatformIcon platform={account.platform}/>
-            <div><b>{account.platform}</b><small>{account.handle}</small></div>
-            <span className={'badge '+(account.connectionStatus === 'connected'?'good':'')}>{account.demo ? 'Demo' : account.connectionStatus === 'connected'
-              ? t('Verbunden','Connected') : t('Import','Import')}</span>
+          <div className="account-list">{accounts.map(account => <div className="account-line" key={account.id}><ProfileIcon platform={account.platform} photo={account.connectionImage}/>
+            <div><b>{account.connectionLabel || account.handle}</b><small>{account.platform}</small></div>
+            <span className={'badge '+(account.connectionStatus === 'connected'?'good':'')}>{connectionStatusLabel(account,t)}</span>
             <button className="icon-btn" type="button" title={t('Account entfernen','Remove account')} onClick={() => setRemove(account)}><X size={15}/></button></div>)}
             {!accounts.length && <p className="muted">{t('Noch keine Plattform-Accounts','No platform accounts yet')}</p>}</div>
           <div className="customer-actions">
-            <button className="button secondary" onClick={() => setAdd(customer.id)}><Plus size={16}/>{t('Account hinzufügen','Add account')}</button>
+            {!customer.demo && state.supported.some(provider => state.connectors[provider]) &&
+              <a className="button secondary" href={'?connectCustomer='+encodeURIComponent(customer.id)+'#connections'}><Cable size={16}/>
+                {t('Account verbinden','Connect account')}</a>}
+            <button className="button secondary" onClick={() => setAdd(customer.id)}><Plus size={16}/>{t('Manuell hinzufügen','Add manually')}</button>
             <button className="text-btn delete-customer" onClick={() => setDeleteCustomer(customer)}><Trash2 size={15}/>{t('Kunde löschen','Delete customer')}</button>
           </div>
         </section>;
@@ -307,92 +317,105 @@ function ContentSamples({contentId,t,lang,version}:{contentId:string;t:Translate
   </tbody></table></div>;
 }
 
+function ProfileIcon({platform,photo}:{platform:Platform;photo?:string | null}) {
+  const [unavailable,setUnavailable] = useState<string>();
+  return photo && photo !== unavailable
+    ? <img className="customer-logo" src={photo} alt="" referrerPolicy="no-referrer" onError={() => setUnavailable(photo)}/>
+    : <PlatformIcon platform={platform}/>;
+}
+
+function ChooseAuthorizedAccount({id,state,t,operate,close}:{id:string;state:State;t:Translate;operate:Operate;close:()=>void}) {
+  const path = '/connections/pending/'+encodeURIComponent(id);
+  const {data,error,loading} = useResource<{provider:Platform;customerId:string;
+    assets:Array<{id:string;label:string;photo?:string;handle?:string}>}>(path,0);
+  const [busy,setBusy] = useState(false);
+  const customer = state.customers.find(item => item.id === data?.customerId);
+  return <Dialog title={t('Autorisierten Account wählen','Choose an authorized account')} onClose={() => {if (!busy) close();}}>
+    {customer && <p>{customer.name} · {data?.provider}</p>}
+    {loading && <p>{t('Lädt …','Loading…')}</p>}
+    {error && <p role="alert">{error}</p>}
+    {data && <div className="stack">{data.assets.map(asset => <button key={asset.id} className="button secondary" disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        if (await operate(() => api(path,'POST',{assetId:asset.id}),t('Account verbunden','Account connected'))) close();
+        setBusy(false);
+      }}><ProfileIcon platform={data.provider} photo={asset.photo}/>{asset.label}{asset.handle && <small>{asset.handle}</small>}</button>)}</div>}
+  </Dialog>;
+}
+
 export function ConnectionsPage({state,t,operate,query,version}:Props) {
-  const [setup,setSetup] = useState<Platform>();
-  const [desktop,setDesktop] = useState<{clientId:string;clientSecret:string}>();
-  const [connect,setConnect] = useState<Account>();
+  const customers = state.customers.filter(customer => !customer.demo);
+  const [quickCustomer,setQuickCustomer] = useState(() => new URLSearchParams(location.search).get('connectCustomer') ?? '');
+  const [openConnect,setOpenConnect] = useState(!!quickCustomer);
+  const [pending,setPending] = useState(() => new URLSearchParams(location.search).get('chooseAccount'));
   const [disconnect,setDisconnect] = useState<Account>();
   const [logs,setLogs] = useState<string>();
   const [loading,setLoading] = useState<string>();
+  const [authorizing,setAuthorizing] = useState(false);
   const results = useResource<Array<{time:string;status:string;message:string}>>(logs ? '/accounts/'+logs+'/logs' : '/notices',version);
   const local = ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
-  const chooseSetup = (platform:Platform) => {setDesktop(undefined);setSetup(platform);};
-  const callback = (platform:Platform) => (state.callbackBase ?? 'http://127.0.0.1:3000')+'/api/oauth/callback/'+platform;
+  const configured = state.supported.filter(provider => state.connectors[provider]);
+  const begin = async (path:string,body:object) => {
+    if (authorizing) return;
+    setAuthorizing(true);
+    if (!await operate(async () => {
+      const response = await api<{url:string}>(path,'POST',body);
+      location.assign(response.url);
+    })) setAuthorizing(false);
+  };
+  const close = (param:string) => {
+    const url = new URL(location.href);
+    url.searchParams.delete(param);
+    history.replaceState(null,'',url);
+  };
   return <>
-    {!local && <p className="hint">{t('Für die Anmeldung mit deinem eigenen YouTube-Konto öffne die App lokal auf deinem PC.',
-      'Open the app locally on your PC to sign in with your own YouTube account.')}</p>}
-    <div className="provider-grid">{state.supported.map(provider => <section key={provider} className="panel provider"><PlatformIcon platform={provider}/>
-      <div><h3>{provider}</h3><span className="muted">{state.connectors[provider] ? t('App eingerichtet','App configured') : t('OAuth-App erforderlich','OAuth app required')}</span></div>
-      <button className="icon-btn" title={t('OAuth konfigurieren','Configure OAuth')} disabled={provider === 'YouTube' && !local}
-        onClick={() => chooseSetup(provider)}><Settings2 size={18}/></button>
-    </section>)}</div>
+    {!local && <p className="hint">{t('Öffne die App lokal auf deinem PC, um einen Account zu verbinden.',
+      'Open the app locally on your PC to connect an account.')}</p>}
     <section className="panel section-panel">
-      <div className="panel-title"><div><h2>{t('Account-Verbindungen','Account connections')}</h2><p>{t('Offizielle Anmeldung, letzter Abruf und Fehlerprotokoll','Official authorization, last sync, and error log')}</p></div><Cable size={21}/></div>
+      <div className="panel-title"><div><h2>{t('Account-Verbindungen','Account connections')}</h2><p>{t('Verbinde Accounts mit deinen Kundenprofilen und prüfe den letzten Abruf.',
+        'Connect accounts to your customer profiles and check the last sync.')}</p></div>
+        <button className="button primary" disabled={!local || !configured.length || !customers.length} onClick={() => setOpenConnect(true)}>
+          <Cable size={17}/>{t('Account verbinden','Connect account')}</button></div>
+      {!!state.supported.length && !configured.length && <p className="hint">{t('Noch keine Plattform für die Anmeldung eingerichtet.',
+        'No platform is configured for sign-in yet.')} <a href="#settings">{t('Plattform-Integrationen in den Einstellungen','Platform integrations in Settings')}</a></p>}
       <div className="table-scroll"><table><thead><tr><th>Account</th><th>Status</th><th>{t('Letzter Abruf (UTC)','Last sync (UTC)')}</th><th>{t('Nächster Abruf (UTC)','Next sync (UTC)')}</th><th>{t('Aktionen','Actions')}</th></tr></thead><tbody>
-        {state.accounts.filter(account => !account.demo).map(account => <tr key={account.id}><td><div className="inline"><PlatformIcon platform={account.platform}/>
-          <div><b>{account.handle}</b><small>{account.customer} · {account.platform}</small>
-            {account.connectionLabel && <small>{t('Plattformkonto','Platform account')} · {account.connectionLabel}</small>}</div></div></td><td>
-          <span className={'badge '+(account.connectionStatus === 'connected'?'good':'')}>{account.connectionStatus === 'connected' ? t('Verbunden','Connected')
-            : account.connectionStatus === 'error' ? t('Fehler','Error') : t('Import','Import')}</span>
+        {state.accounts.filter(account => !account.demo).map(account => <tr key={account.id}><td><div className="inline"><ProfileIcon platform={account.platform} photo={account.connectionImage}/>
+          <div><b>{account.connectionLabel || account.handle}</b><small>{account.customer} · {account.platform}</small>
+            {account.connectionLabel && account.handle !== account.connectionLabel && <small>{account.handle}</small>}</div></div></td><td>
+          <span className={'badge '+(account.connectionStatus === 'connected'?'good':'')}>{connectionStatusLabel(account,t)}</span>
           {account.connectionError && <small className="error-text">{account.connectionError}</small>}
           {account.quota && <small title={account.quota}>{t('API-Auslastung verfügbar','API usage available')}</small>}</td>
           <td>{account.lastSync?.slice(0,16).replace('T',' ') ?? '—'}</td><td>{account.nextSync?.slice(0,16).replace('T',' ') ?? '—'}</td><td><div className="inline">
-            {state.supported.includes(account.platform) && <button className="button secondary small-btn" disabled={account.platform === 'YouTube' && !local}
-              onClick={() => state.connectors[account.platform] ? setConnect(account) : chooseSetup(account.platform)}>{state.connectors[account.platform]
-                ? account.connectionStatus ? t('Erneut anmelden','Sign in again') : t('Anmelden','Sign in') : t('OAuth einrichten','Set up OAuth')}</button>}
-            {account.connectionStatus && <><button className="button secondary small-btn" disabled={loading === account.id} onClick={async () => {
+            {configured.includes(account.platform) && (!account.connectionStatus || account.connectionStatus === 'reauthorize') &&
+              <button className="button secondary small-btn" disabled={!local || authorizing} onClick={() => void begin('/accounts/'+account.id+'/connect',{})}>
+                {account.connectionStatus ? t('Erneut anmelden','Sign in again') : t('Account verbinden','Connect account')}</button>}
+            {account.connectionStatus && <>{account.connectionStatus !== 'reauthorize' && <button className="button secondary small-btn" disabled={loading === account.id} onClick={async () => {
               setLoading(account.id);
               await operate(() => api('/accounts/'+account.id+'/sync','POST',{start:query.start,end:query.end}),
                 t('Abruf abgeschlossen','Sync completed'));
               setLoading(undefined);
-            }}><RefreshCw size={15}/>{loading === account.id ? t('Ruft ab …','Syncing…') : t('Jetzt abrufen','Sync now')}</button>
+            }}><RefreshCw size={15}/>{loading === account.id ? t('Ruft ab …','Syncing…') : t('Jetzt abrufen','Sync now')}</button>}
             <button className="text-btn" onClick={() => setLogs(account.id)}>{t('Protokoll','Log')}</button>
             <button className="icon-btn" title={t('Verbindung trennen','Disconnect')} onClick={() => setDisconnect(account)}><X size={16}/></button></>}</div></td></tr>)}
-        {!state.accounts.some(account => !account.demo) && <tr><td colSpan={5} className="table-empty">{t('Lege zuerst ein echtes Kundenprofil mit Plattform-Account an.','Create a real customer and platform account first.')}</td></tr>}
+        {!state.accounts.some(account => !account.demo) && <tr><td colSpan={5} className="table-empty">{t('Verbinde einen Account mit einem Kundenprofil.',
+          'Connect an account to a customer profile.')}</td></tr>}
       </tbody></table></div>
     </section>
-    {setup && <Dialog title={setup+' · OAuth'} onClose={() => setSetup(undefined)}><form className="form-grid" onSubmit={async event => {
-      const data = form(event);
-      if (await operate(() => api('/providers/'+setup,'PUT',{clientId:field(data,'clientId'),clientSecret:field(data,'clientSecret'),
-        redirect:field(data,'redirect') || undefined,graphVersion:field(data,'graphVersion') || undefined,
-        monetary:data.has('monetary'),demographics:data.has('demographics')}),
-        t('App-Zugang gespeichert','App credentials saved'))) setSetup(undefined);
-    }}><p className="muted wide">{setup === 'YouTube'
-      ? t('Aktiviere YouTube Data API v3 und YouTube Analytics API in der Google Cloud Console. Erstelle eine OAuth-Client-ID vom Typ Desktop-App.',
-        'Enable YouTube Data API v3 and YouTube Analytics API in Google Cloud Console. Create a Desktop app OAuth client ID.')
-      : setup === 'Instagram' ? t('Facebook Login für professionelle Instagram-Konten mit verknüpfter Facebook-Seite.','Facebook Login for professional Instagram accounts linked to a Facebook Page.')
-      : t('Registriere eine App beim Anbieter und hinterlege die erlaubte lokale Rückrufadresse.','Register an app with the provider and allow the local callback address.')}</p>
-      {setup === 'YouTube' && <label className="wide">{t('Google-Desktop-JSON laden (optional)','Load Google Desktop JSON (optional)')}
-        <input type="file" accept=".json,application/json" onChange={event => {
-          const file = event.target.files?.[0];
-          if (!file) return;
-          void operate(async () => {
-            if (file.size > 20000) throw new Error(t('Wähle die heruntergeladene OAuth-JSON-Datei.','Choose the downloaded OAuth JSON file.'));
-            let config: {client_id?:unknown;client_secret?:unknown} | undefined;
-            try { config = JSON.parse(await file.text())?.installed; }
-            catch { throw new Error(t('Die OAuth-JSON-Datei konnte nicht gelesen werden.','Could not read the OAuth JSON file.')); }
-            if (typeof config?.client_id !== 'string' || typeof config?.client_secret !== 'string') {
-              throw new Error(t('Die Datei muss Zugangsdaten für eine Google-Desktop-App enthalten.','The file must contain Google Desktop app credentials.'));
-            }
-            setDesktop({clientId:config.client_id,clientSecret:config.client_secret});
-          });
-        }}/></label>}
-      <label>Client ID<input key={desktop?.clientId ?? 'manual-id'} name="clientId" defaultValue={desktop?.clientId} required autoComplete="off"/></label>
-      <label>Client Secret<input key={desktop?.clientId ?? 'manual-secret'} type="password" name="clientSecret"
-        defaultValue={desktop?.clientSecret} required autoComplete="new-password"/></label>
-      <label className="wide">{t('Lokaler Rückruf (optional)','Local callback (optional)')}<input name="redirect" type="url" placeholder={callback(setup)}/></label>
-      {(setup === 'Instagram' || setup === 'Facebook') && <label>Graph API<input name="graphVersion" placeholder="v24.0"/></label>}
-      {setup === 'YouTube' && <label className="choice wide"><input name="monetary" type="checkbox"/>{t('Monetarisierungs-Statistiken anfragen','Request monetization statistics')}</label>}
-      {setup === 'YouTube' && <label className="choice wide"><input name="demographics" type="checkbox"/>{t('Aggregierte Zielgruppendaten abrufen','Fetch aggregate audience data')}</label>}
-      <button className="button primary wide">{t('Speichern','Save')}</button></form></Dialog>}
-    {connect && <Dialog title={t('Verbinden','Connect')+' · '+connect.platform} onClose={() => setConnect(undefined)}>
-      <form className="form-grid" onSubmit={event => {const data = form(event);void operate(async () => {
-        const response = await api<{url:string}>('/accounts/'+connect.id+'/connect','POST',{assetId:field(data,'asset') || undefined});
-        location.assign(response.url);
-      });}}>
-        <label className="wide">{t('Offizielle Konto-/Seiten-ID bei mehreren zulässigen Assets','Official account or page ID if multiple assets are eligible')}<input name="asset" placeholder={t('Optional','Optional')}/></label>
-        <button className="button primary wide"><ExternalLink size={16}/>{t('Weiter zur Plattform','Continue to platform')}</button>
-      </form></Dialog>}
+    {openConnect && <Dialog title={t('Account verbinden','Connect account')} onClose={() => {setOpenConnect(false);close('connectCustomer');}}>
+      <form className="form-grid" onSubmit={event => {
+        const data = form(event);
+        void begin('/connections/start',{provider:field(data,'provider'),customerId:field(data,'customerId')});
+      }}>
+        <label>{t('Kundenprofil','Customer profile')}<select name="customerId" required value={quickCustomer || (customers.length === 1 ? customers[0].id : '')}
+          onChange={event => setQuickCustomer(event.target.value)}><option value="">—</option>{customers.map(customer =>
+            <option value={customer.id} key={customer.id}>{customer.name}</option>)}</select></label>
+        <label>{t('Plattform','Platform')}<select name="provider" required>{configured.map(provider =>
+          <option value={provider} key={provider}>{provider}</option>)}</select></label>
+        <button className="button primary wide" disabled={!local || !configured.length || !customers.length || authorizing}><ExternalLink size={16}/>
+          {t('Zum Anbieter und anmelden','Continue to provider')}</button>
+      </form>
+    </Dialog>}
+    {pending && <ChooseAuthorizedAccount id={pending} state={state} t={t} operate={operate} close={() => {setPending(null);close('chooseAccount');}}/>}
     {disconnect && <Dialog title={t('Verbindung trennen','Disconnect account')} onClose={() => setDisconnect(undefined)}>
       <p>{disconnect.connectionLabel || disconnect.handle}</p>
       <p>{t('Die App entfernt die lokale Anmeldung und behält bisherige Messwerte. Das Profil kannst du unter Kunden & Accounts vollständig löschen.',

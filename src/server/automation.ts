@@ -9,7 +9,7 @@ import { saveBackup } from './backup.ts';
 import { notice } from './store.ts';
 import { advanceDue, scheduledDay } from './schedule.ts';
 import type { SecretStore } from './secrets.ts';
-import type { Connectors } from './connectors.ts';
+import { youtubeReportingLagDays, type Connectors } from './connectors.ts';
 
 export interface Rule {
   id: string; kind: 'reports' | 'sync' | 'backup'; scope: 'global' | 'group' | 'customer'; target: string;
@@ -155,10 +155,15 @@ export class Automation {
               }
               if (rule.kind === 'sync') {
                 const end = dayOffset(scheduledDay(due,timeZone),-1);
-                const accounts = accountList(this.#db,{customerId:customer.id}).filter(account => account.connectionStatus);
+                const start = dayOffset(end,1-rule.every);
+                const accounts = accountList(this.#db,{customerId:customer.id})
+                  .filter(account => account.connectionStatus && account.connectionStatus !== 'reauthorize');
                 if (!accounts.length) throw new Error('No connected accounts');
-                const outcomes = await Promise.allSettled(accounts.map(account =>
-                  this.#connectors.sync(account.id,account.platform,dayOffset(end,1-rule.every),end,missed)));
+                const outcomes = await Promise.allSettled(accounts.map(account => {
+                  // Recent YouTube reports can arrive after the initial scheduled fetch.
+                  const from = account.platform === 'YouTube' && !missed ? dayOffset(start,-youtubeReportingLagDays) : start;
+                  return this.#connectors.sync(account.id,account.platform,from,end,missed);
+                }));
                 const failures = outcomes.filter(outcome => outcome.status === 'rejected').length;
                 if (failures) throw new Error(failures + ' account syncs failed or cannot be backfilled');
               }

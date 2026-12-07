@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { dayOffset, today, type Observation } from '../shared/model.ts';
 
 const workspace = 'local';
-export const databaseVersion = 2;
+export const databaseVersion = 3;
 const migration = `
   CREATE TABLE workspaces(id TEXT PRIMARY KEY, actor TEXT NOT NULL);
   INSERT INTO workspaces VALUES ('local','operator');
@@ -74,10 +74,12 @@ export function openStore(path: string) {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000');
   if (version < databaseVersion) transaction(db, () => {
     if (version === 0) db.exec(migration);
-    db.exec(`ALTER TABLE customers ADD COLUMN email TEXT NOT NULL DEFAULT '';
+    if (version < 2) db.exec(`ALTER TABLE customers ADD COLUMN email TEXT NOT NULL DEFAULT '';
       ALTER TABLE reports ADD COLUMN customerIds TEXT NOT NULL DEFAULT '[]';
       ALTER TABLE accounts ADD COLUMN connectionLabel TEXT;
       PRAGMA user_version=2;`);
+    if (version < 3) db.exec(`ALTER TABLE accounts ADD COLUMN connectionImage TEXT;
+      PRAGMA user_version=3;`);
   });
   return db;
 }
@@ -96,7 +98,8 @@ export function transaction<T>(db: DatabaseSync, run: () => T): T {
 
 export function addObservations(db: DatabaseSync, rows: Observation[]) {
   const write = db.prepare(`INSERT INTO observations VALUES (?,?,?,?,?,?,?)
-    ON CONFLICT(accountId,day,metric,currency,source) DO UPDATE SET value=excluded.value,status=excluded.status`);
+    ON CONFLICT(accountId,day,metric,currency,source) DO UPDATE SET value=excluded.value,status=excluded.status
+    WHERE NOT (excluded.source='api' AND observations.status='observed' AND excluded.status IN ('missing','pending'))`);
   transaction(db, () => {
     for (const row of rows) write.run(row.accountId, row.day, row.metric, row.value, row.status, row.currency, row.source);
   });

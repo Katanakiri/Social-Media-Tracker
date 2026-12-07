@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Archive, ArrowDownToLine, Bell, Eye, FileText, Mail, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
-import { metricLabel, metrics, platforms, catchupModes, reportTitle, type Customer, type Language, type Metric, type Query, type Report, type ReportTemplate } from '../shared/model.ts';
+import { Archive, ArrowDownToLine, Bell, Cable, Eye, FileText, Mail, Plus, Save, Settings2, ShieldCheck, Trash2 } from 'lucide-react';
+import { metricLabel, metrics, platforms, catchupModes, reportTitle, type Customer, type Language, type Metric, type Platform, type Query, type Report, type ReportTemplate } from '../shared/model.ts';
 import { type Rule } from '../server/automation.ts';
 import type { Operate, State } from './accounts.tsx';
-import { api, Dialog, field, form, useResource, type Translate } from './ui.tsx';
+import { api, Dialog, field, form, PlatformIcon, useResource, type Translate } from './ui.tsx';
 import { ComparisonFields, PeriodFields, comparisonFields } from './periods.tsx';
 
 interface Common { state:State; lang:Language;t:Translate;operate:Operate;version:number;query:Query }
@@ -332,9 +332,67 @@ export function OperationsPage({state,lang,t,operate,version}:Common) {
   </div>;
 }
 
+function EditPlatformIntegration({provider,callback,t,operate,close}:{provider:Platform;callback:string;t:Translate;operate:Operate;close:()=>void}) {
+  const path = '/providers/'+provider;
+  const {data:settings,error} = useResource<{clientId?:string;redirect?:string;graphVersion?:string;monetary?:boolean;demographics?:boolean;
+    hasClientSecret:boolean;hasApiKey:boolean}>(path,0);
+  const [desktop,setDesktop] = useState<{clientId:string;clientSecret:string}>();
+  const [busy,setBusy] = useState(false);
+  return <Dialog title={provider+' · '+t('Plattform-Integration','Platform integration')} onClose={() => {if (!busy) close();}}>
+    {error && <p role="alert">{error}</p>}
+    {!settings && !error && <p>{t('Lädt …','Loading…')}</p>}
+    {settings && <form className="form-grid" onSubmit={async event => {
+      const data = form(event);
+      setBusy(true);
+      if (await operate(() => api(path,'PUT',{clientId:field(data,'clientId'),clientSecret:field(data,'clientSecret') || undefined,
+        apiKey:data.has('clearApiKey') ? '' : field(data,'apiKey') || undefined,redirect:field(data,'redirect') || null,
+        graphVersion:field(data,'graphVersion') || null,monetary:data.has('monetary'),demographics:data.has('demographics')}),
+        t('Plattform-Integration gespeichert','Platform integration saved'))) close();
+      setBusy(false);
+    }}>
+      {provider === 'YouTube' && <><p className="muted wide">{t('Aktiviere YouTube Data API v3 und YouTube Analytics API im selben Google-Cloud-Projekt. Verwende einen OAuth-Client vom Typ Desktop-App.',
+        'Enable YouTube Data API v3 and YouTube Analytics API in the same Google Cloud project. Use a Desktop app OAuth client.')}</p>
+        <label className="wide">{t('Google-Desktop-JSON laden','Load Google Desktop JSON')}
+          <input type="file" accept=".json,application/json" onChange={event => {
+            const file = event.target.files?.[0];
+            if (!file) return;
+            void operate(async () => {
+              if (file.size > 20000) throw new Error(t('Wähle die heruntergeladene OAuth-JSON-Datei.','Choose the downloaded OAuth JSON file.'));
+              let config: {client_id?:unknown;client_secret?:unknown} | undefined;
+              try { config = JSON.parse(await file.text())?.installed; }
+              catch { throw new Error(t('Die OAuth-JSON-Datei konnte nicht gelesen werden.','Could not read the OAuth JSON file.')); }
+              if (typeof config?.client_id !== 'string' || typeof config?.client_secret !== 'string') {
+                throw new Error(t('Wähle eine OAuth-JSON für eine Google-Desktop-App.','Choose an OAuth JSON file for a Google Desktop app.'));
+              }
+              setDesktop({clientId:config.client_id,clientSecret:config.client_secret});
+            });
+          }}/></label></>}
+      <label>{t('Client-ID','Client ID')}<input key={desktop?.clientId ?? 'manual-id'} name="clientId"
+        defaultValue={desktop?.clientId ?? settings.clientId} required autoComplete="off"/></label>
+      <label>{t('Client-Secret','Client secret')}<input key={desktop?.clientSecret ?? 'manual-secret'} type="password" name="clientSecret"
+        defaultValue={desktop?.clientSecret} required={!settings.hasClientSecret} autoComplete="new-password"
+        placeholder={settings.hasClientSecret ? t('Gespeichert','Saved') : undefined}/></label>
+      <label className="wide">{t('Callback-Adresse','Callback address')}<input name="redirect" type="url" placeholder={callback}
+        defaultValue={settings.redirect}/></label>
+      <p className="hint wide">{t('Standardadresse für diese Installation','Default address for this installation')}<br/><code>{callback}</code></p>
+      {(provider === 'Instagram' || provider === 'Facebook') && <label>Graph API<input name="graphVersion" placeholder="v24.0" defaultValue={settings.graphVersion}/></label>}
+      {provider === 'YouTube' && <>
+        <label className="wide">{t('API-Schlüssel für späteres öffentliches Monitoring','API key for future public monitoring')}
+          <input name="apiKey" type="password" autoComplete="new-password" placeholder={settings.hasApiKey ? t('Gespeichert','Saved') : t('Optional','Optional')}/></label>
+        {settings.hasApiKey && <label className="choice wide"><input name="clearApiKey" type="checkbox"/>{t('Gespeicherten API-Schlüssel entfernen','Remove the saved API key')}</label>}
+        <label className="choice wide"><input name="monetary" type="checkbox" defaultChecked={settings.monetary}/>{t('Monetarisierungs-Statistiken anfragen','Request monetization statistics')}</label>
+        <label className="choice wide"><input name="demographics" type="checkbox" defaultChecked={settings.demographics}/>{t('Aggregierte Zielgruppendaten abrufen','Fetch aggregate audience data')}</label>
+      </>}
+      <button className="button primary wide" disabled={busy}>{t('Speichern','Save')}</button>
+    </form>}
+  </Dialog>;
+}
+
 export function SettingsPage({state,t,operate,lang,setLang,dark,setDark}:{state:State;t:Translate;operate:Operate;lang:Language;
     setLang:(value:Language)=>void;dark:boolean;setDark:(value:boolean)=>void}) {
   const [confirm,setConfirm] = useState(false);
+  const [provider,setProvider] = useState<Platform>();
+  const local = ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
   return <div className="workspace-grid">
     <section className="panel section-panel"><div className="panel-title"><div><h2>{t('Darstellung','Appearance')}</h2><p>{t('Sprache und Farbschema','Language and color scheme')}</p></div></div>
       <div className="form-grid"><label>{t('Sprache','Language')}<select value={lang} onChange={event => setLang(event.target.value as Language)}><option value="de">Deutsch</option><option value="en">English</option></select></label>
@@ -344,6 +402,16 @@ export function SettingsPage({state,t,operate,lang,setLang,dark,setDark}:{state:
       <a className="button secondary" href="/api/backup"><ArrowDownToLine size={16}/>{t('Backup herunterladen','Download backup')}</a>
       <p className="hint">{t('Anwendung vor Wiederherstellung stoppen. Zugangsdaten müssen anschließend neu verbunden werden.','Stop the application before restoring. Reconnect credentials afterward.')}
         <br/><code>npm start -- --restore tracker-backup.sqlite</code></p></section>
+    <section className="panel section-panel full"><div className="panel-title"><div><h2>{t('Plattform-Integrationen','Platform integrations')}</h2>
+      <p>{t('Verwaltung der Entwickler-Apps für diese Installation','Manage developer apps for this installation')}</p></div><Cable size={21}/></div>
+      {!local && <p className="hint">{t('Öffne die App lokal auf deinem PC, um eine Integration einzurichten.','Open the app locally on your PC to configure an integration.')}</p>}
+      <div className="provider-grid">{state.supported.map(item => <div className="provider" key={item}><PlatformIcon platform={item}/>
+        <div><h3>{item}</h3><span className="muted">{state.connectors[item] ? t('Eingerichtet','Configured')
+          : t('Einrichtung erforderlich','Setup required')}</span></div>
+        <button className="icon-btn" type="button" title={t('Konfigurieren','Configure')} aria-label={t('Konfigurieren','Configure')}
+          disabled={!local} onClick={() => setProvider(item)}><Settings2 size={18}/></button>
+      </div>)}</div>
+    </section>
     <section className="panel section-panel full"><div className="panel-title"><div><h2>{t('Beispieldaten','Sample data')}</h2><p>{t('Gekennzeichnete Datensätze für eine Vorschau des Dashboards','Labeled example records for exploring the dashboard')}</p></div></div>
       <div className="inline"><button className="button secondary" onClick={() => void operate(() => api('/demo','POST',{}),t('Demo geladen','Demo loaded'))}><Plus size={16}/>{t('Demo laden','Load demo')}</button>
         {state.customers.some(customer => customer.demo) && <button className="button secondary" onClick={() => setConfirm(true)}><Trash2 size={16}/>{t('Demo entfernen','Remove demo')}</button>}</div>
@@ -352,5 +420,7 @@ export function SettingsPage({state,t,operate,lang,setLang,dark,setDark}:{state:
       <p>{t('Kundenprofile, Accounts und Messwerte der Demo werden gelöscht. Archivierte PDFs bleiben verfügbar.','Demo profiles, accounts, and observations will be deleted. Archived PDFs remain available.')}</p>
       <button className="button danger" onClick={async () => {if (await operate(() => api('/demo','DELETE'))) setConfirm(false);}}>{t('Beispieldaten löschen','Delete sample data')}</button>
     </Dialog>}
+    {provider && <EditPlatformIntegration provider={provider} callback={(state.callbackBase ?? 'http://127.0.0.1:3000')+'/api/oauth/callback/'+provider}
+      t={t} operate={operate} close={() => setProvider(undefined)}/>}
   </div>;
 }

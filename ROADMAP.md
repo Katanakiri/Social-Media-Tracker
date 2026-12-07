@@ -32,6 +32,8 @@ Versionen für Bibliotheken und API-Produkte werden in den Phasen festgeschriebe
 
 Die Phase für neue Module beginnt mit den abgenommenen Verbindungen. Ausstehende Anbieterfreigaben werden mit dem betroffenen Produkt und Anwendungsfall dokumentiert. Der Betrieb bleibt lokal, bis ein konkreter Funktionsbedarf und eine Freigabe den weiteren Betrieb rechtfertigen.
 
+Der lokale YouTube-Abnahmepfad enthält dokumentierte Schritte für den Vergleich mit Studio, für historische Zeitfenster, Zeitpläne und Token-Erneuerung. Wiederholte Abrufe nach Neustart und der Erhalt vorhandener Messwerte bei lückenhaften API-Antworten sind mit Testdaten geprüft. Die einheitliche Kontoverbindung mit zentralen Plattform-Einstellungen ist für die vorhandenen Adapter umgesetzt und wird in die Live-Abnahme einbezogen. Die Abnahme mit einem echten Kanal entscheidet über den Übergang zum öffentlichen Monitoring. [YouTube mit echten Daten abnehmen](HANDBUCH.md#youtube-mit-echten-daten-abnehmen)
+
 ## Ausbau zur Management Suite
 
 | Phase | Module und Umfang | Voraussetzung und Abnahme |

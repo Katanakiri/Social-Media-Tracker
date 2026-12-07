@@ -79,6 +79,7 @@ test('legacy tracker backups are restored and upgraded with reports and customer
     source.exec(`ALTER TABLE customers DROP COLUMN email;
       ALTER TABLE reports DROP COLUMN customerIds;
       ALTER TABLE accounts DROP COLUMN connectionLabel;
+      ALTER TABLE accounts DROP COLUMN connectionImage;
       INSERT INTO customers (id,workspace,name,"group",color,demo) VALUES ('old','local','Existing customer','Existing group','#7657e8',0);
       INSERT INTO reports VALUES ('saved','local','Old report','2026-01-01','2026-01-01','2026-01-02','archived',X'25504446');
       PRAGMA user_version=1;`);
@@ -88,7 +89,7 @@ test('legacy tracker backups are restored and upgraded with reports and customer
   await restoreBackup(backupPath,restored);
   const migrated = openStore(join(restored,'tracker.sqlite'));
   try {
-    assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version,2);
+    assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version,3);
     assert.deepEqual({...migrated.prepare('SELECT name,email FROM customers WHERE id=?').get('old')},{name:'Existing customer',email:''});
     assert.equal(migrated.prepare('SELECT customerIds FROM reports WHERE id=?').get('saved')?.customerIds,'[]');
   } finally { migrated.close(); }

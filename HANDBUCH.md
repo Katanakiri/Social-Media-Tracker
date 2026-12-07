@@ -46,7 +46,7 @@ Lass das Terminal offen, solange du die App nutzt. **Strg+C** beendet den Server
 ## Kunden und Plattform-Accounts
 
 - **Neuer Kunde** legt ein Profil an. Du kannst eine Akzentfarbe, ein PNG- oder JPEG-Logo und eine **E-Mail für Berichte** hinterlegen. Die **Berichtsgruppe** ist optional. Trage beispielsweise bei **Studio Nord** und **Studio West** denselben Gruppennamen **Studio-Verbund** ein. Beide Kunden behalten dabei ihre eigenen Plattform-Accounts, Logos und E-Mail-Adressen.
-- **Account hinzufügen** ordnet dem Kunden eine Plattform und einen Accountnamen zu. Mit diesem Schritt stehen Dateiimport und manuelle Erfassung bereit. Der Live-Abruf wird separat unter **Verbindungen** eingerichtet.
+- **Account verbinden** startet den Anbieter-Login für ein Kundenprofil. **Manuell hinzufügen** legt einen Account für Dateiimport und manuelle Erfassung an. Ein bereits manuell hinzugefügter Account kann später in seiner Zeile unter **Verbindungen** mit dem Anbieter verbunden werden.
 - Über das Zahnrad bearbeitest du die Kundendaten. **Kunde löschen** öffnet eine Bestätigung. Dabei werden verknüpfte Accounts, Messwerte, Zugangsdaten, Ziele und Kundenzeitpläne entfernt. Bestehende PDFs bleiben im Archiv. Ausstehende automatische Sendungen des Kunden werden gestoppt.
 
 ## Dashboard und Inhalte
@@ -101,23 +101,34 @@ PDFs aus älteren App-Versionen können ohne hinterlegte Kundenzuordnung im Arch
 | TikTok | Login Kit und Display API. Öffentliche Videos des autorisierten Kontos und ihre verfügbaren Kennzahlen. |
 | LinkedIn, X, Twitch, Threads und weitere | Import und manuelle Erfassung. |
 
-1. Lege den Kunden und den Plattform-Account unter **Kunden & Accounts** an.
-2. Registriere eine passende OAuth-App beim Anbieter. Öffne **Verbindungen** im Tracker und hinterlege die Client-ID und das Client-Secret für die jeweilige Plattform. Die angezeigte lokale Rückrufadresse muss zum offiziell erlaubten Rückruf des Anbieters passen.
-3. Klicke beim Account auf **Anmelden** und bestätige den Zugriff beim Anbieter. Falls mehrere zulässige Plattformkonten zur Auswahl stehen, kannst du die offizielle Konto- oder Seiten-ID angeben.
-4. Klicke **Jetzt abrufen**. Das **Protokoll** zeigt Abrufe und Fehler. Die Tabelle zeigt den Verbindungsstatus und, bei aktivem Zeitplan, den nächsten Abruf.
+1. Richte als Betreiber die registrierte Entwickler-App einmal unter **Einstellungen → Plattform-Integrationen** ein. Dort liegen Client-ID, Client-Secret und die Callback-Adresse. Für YouTube lässt sich dort auch optional ein API-Schlüssel für das spätere öffentliche Monitoring speichern. Die Nutzung des Schlüssels gehört zur nächsten Ausbaustufe.
+2. Wähle **Verbindungen → Account verbinden**, die Plattform und das Kundenprofil. Melde dich auf der offiziellen Seite des Anbieters an und bestätige die angeforderten Rechte.
+3. Der Tracker übernimmt den autorisierten Account mit Namen, externer ID und Profilbild, sofern der Anbieter eines liefert. Bei mehreren verfügbaren Accounts wählst du den richtigen nach Namen aus. Ein bereits verbundener Account desselben Kunden wird anhand der externen ID wiedererkannt.
+4. Klicke **Jetzt abrufen**. Das **Protokoll** zeigt Abrufe und Fehler. Die Tabelle zeigt den Verbindungsstatus und, bei aktivem Zeitplan, den nächsten Abruf. Bei technisch notwendiger Neuautorisierung erscheint **Erneut anmelden**.
 
 Die verfügbaren Kennzahlen hängen von Freigaben, Kontotyp und Scopes ab. Die Live-Adapter sind mit nachgebildeten Anbieterantworten geprüft. Eine Abnahme mit echten Plattformzugängen steht separat aus. [OAuth-Einrichtung](LOCAL_AUTH.md) · [Plattformen und API-Grenzen](PLATFORM_APIS.md)
 
 ### YouTube lokal verbinden
 
-1. Starte den Tracker auf deinem Windows-PC und öffne ihn im Browser über `http://127.0.0.1:3000/`. Lege unter **Kunden & Accounts** dein Kundenprofil und darin einen **YouTube**-Account an.
+1. Starte den Tracker auf deinem Windows-PC und öffne ihn im Browser über `http://127.0.0.1:3000/`. Verwende dein bestehendes Kundenprofil oder lege unter **Kunden & Accounts** eins an.
 2. Lege in der Google Cloud Console ein eigenes Projekt an. Aktiviere im Projekt **YouTube Data API v3** und **YouTube Analytics API**. [Google Cloud Console](https://console.cloud.google.com/) · [YouTube-API-Einrichtung](https://developers.google.com/youtube/v3/getting-started)
 3. Richte im selben Projekt unter **Google Auth Platform** die App-Informationen und den Zielgruppentyp ein. Füge bei einer externen App im Testmodus das Google-Konto, mit dem du deinen YouTube-Kanal verwaltest, als **Testnutzer** hinzu. Erstelle unter **Clients** eine OAuth-Client-ID vom Typ **Desktop-App** und lade ihre JSON-Datei herunter. [Google-OAuth für Desktop-Apps](https://developers.google.com/identity/protocols/oauth2/native-app) · [Google-OAuth-Projekt einrichten](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview)
-4. Öffne im Tracker **Verbindungen → OAuth einrichten** für YouTube. Lade die Desktop-JSON im Dialog und speichere. Der Tracker verwendet den lokalen Rückruf automatisch. Das Fenster zeigt dir die verwendete Adresse an. Der Login benötigt einen laufenden Tracker auf diesem PC und einen Browser auf demselben PC.
-5. Klicke neben deinem Account auf **Anmelden**. Wähle bei Google das richtige Konto und gegebenenfalls den richtigen Kanal. Erteile den Lesezugriff und kehre in den Tracker zurück. Der angezeigte Kanalname hilft beim Abgleich.
-6. Klicke **Jetzt abrufen** und schau unter **Dashboard** oder **Inhalte** nach den importierten Werten. Probiere einen Zeitraum bis gestern. Frische Daten können bei YouTube verzögert eintreffen. Bei einem Fehler findest du Details unter **Protokoll**. Bei einer externen Google-App im Testmodus können Refresh-Tokens nach sieben Tagen ablaufen und eine erneute Anmeldung erfordern. [Google-Regeln zur Token-Laufzeit](https://developers.google.com/identity/protocols/oauth2#expiration)
+4. Öffne im Tracker **Einstellungen → Plattform-Integrationen → YouTube → Konfigurieren**. Lade die Desktop-JSON im Dialog und speichere. Die angezeigte Callback-Standardadresse passt zur lokalen Tracker-Installation. Du kannst das Feld leer lassen. Der Login benötigt einen laufenden Tracker und einen Browser auf demselben PC.
+5. Öffne **Verbindungen → Account verbinden**, wähle **YouTube** und dein Kundenprofil. Wenn du bereits einen YouTube-Account für Importe angelegt hast, verwende **Account verbinden** direkt in seiner Zeile. Wähle bei Google das richtige Konto, erteile den Lesezugriff und kehre in den Tracker zurück. Wenn mehrere Kanäle zur Auswahl stehen, wähle den gewünschten Namen.
+6. Wähle im **Dashboard** deinen YouTube-Account und sieben abgeschlossene Tage mit etwas Abstand zur Gegenwart. Wechsle dann zu **Verbindungen → Jetzt abrufen**. Der Abruf verwendet das im Dashboard ausgewählte Datumsfenster. Kehre zum Dashboard zurück und prüfe die erfassten Werte. Bei einem Fehler findest du den Status unter **Verbindungen → Protokoll**. Monetarisierung und Zielgruppenstatistik kannst du nach dem ersten Basisabruf separat prüfen.
 
 **Verbindung trennen** entfernt den gespeicherten Zugriff aus dem Tracker und behält die bisherigen Messwerte. Für einen anderen YouTube-Kanal lege einen weiteren Tracker-Account an. **Account entfernen** unter **Kunden & Accounts** löscht auch die zugehörigen Messwerte. Den Zugriff kannst du zusätzlich direkt im Google-Konto widerrufen. [Verknüpfungen im Google-Konto](https://myaccount.google.com/connections)
+
+### YouTube mit echten Daten abnehmen
+
+| Prüfung | So gehst du vor | Ergebnis festhalten |
+|---|---|---|
+| **Datenqualität** | Wähle denselben Kanal und dieselben sieben Tage in **Dashboard** und **YouTube Studio → Analytics → Erweiterter Modus**. Vergleiche **Aufrufe**, **Likes**, **Wiedergabezeit** und **neu gewonnene Abos**. Rechne Stunden in Studio bei Bedarf in Minuten um. Vergleiche Tageswerte oder Summen derselben Tage im selben Umfang. | Zeitraum und je Kennzahl die beiden Werte oder die angezeigte Datenlücke. YouTube-Tagesberichte verwenden Pacific Time. Die Upload-Ansicht zeigt kumulierte Werte zum Abrufzeitpunkt. Neu gewonnene Abos sind Zugänge ohne Abzug verlorener Abos. [YouTube-Analytics-Dimensionen](https://developers.google.com/youtube/analytics/dimensions#day) |
+| **Historie** | Wähle einen älteren Zeitraum, zum Beispiel einen vollständigen Monat, und starte **Jetzt abrufen** erneut. Der Tracker nimmt Zeitfenster von bis zu 367 Kalendertagen einschließlich der Grenzen an. YouTube entscheidet, welche Tage und Kennzahlen für den Kanal verfügbar sind. Der Standardabruf liest für Inhalts-Snapshots die erste Seite der Uploads mit bis zu 50 Einträgen. | Ältester im getesteten Fenster vorhandener Tag und eventuelle Lücken. Historische Tageswerte und neu erfasste kumulierte Video- oder Abonnentenzähler getrennt betrachten. Fehlende frühere Snapshots lassen sich aus einem aktuellen Zähler nicht zurückrechnen. |
+| **Synchronisierung** | Öffne **Automatisierungen → Zeitplan** und wähle **Datensynchronisation**, **Kunde**, dein Profil, ein Intervall von einem Tag sowie die nächste passende volle Stunde in `Europe/Berlin`. Lass Tracker und PC bis nach dem Termin laufen. Lade die Seite anschließend neu. | Ein erfolgreicher Eintrag in der **Laufhistorie** und ein neuer **Letzter Abruf** beim YouTube-Account. Reguläre YouTube-Läufe holen zusätzlich die drei Tage vor ihrem Abruffenster erneut, damit verspätete Daten nachrücken können. |
+| **Token-Erneuerung** | Beende den Tracker mit **Strg+C** und starte ihn nach mindestens einer Stunde seit dem letzten Login oder der letzten Token-Erneuerung erneut. Löse dann einen weiteren Abruf aus oder lass ihn durch den nächsten Zeitplan laufen. | Unter **Verbindungen → Protokoll** bestätigt der Eintrag `OAuth access renewed` eine erfolgreiche Erneuerung zusammen mit dem Abruf. Bei externen Google-Apps im Testmodus können Refresh-Tokens nach sieben Tagen ablaufen. Eine erneute Einwilligung ist dann erforderlich. [Google-Regeln zur Token-Laufzeit](https://developers.google.com/identity/protocols/oauth2#expiration) |
+
+Für die gemeinsame Auswertung genügen der Zeitraum, einzelne Vergleichswerte und der angezeigte Protokolltext. OAuth-JSON, Tokens und Zugangsdaten bleiben auf deinem PC.
 
 ## Automatisierungen, KPI-Ziele und E-Mail
 

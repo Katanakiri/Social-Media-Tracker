@@ -60,13 +60,12 @@ function App() {
   const operate:Operate = async (run,success) => {
     try {
       await run();
-      setVersion(value => value+1);
       if (success) setToast({text:success});
       return true;
     } catch (error) {
       setToast({text:error instanceof Error ? error.message : t('Aktion fehlgeschlagen','Action failed'),error:true});
       return false;
-    }
+    } finally { setVersion(value => value+1); }
   };
   const nav = (id:string) => {if (id === page) setMenu(false); else location.hash = id;};
   const common = {state,lang:language,t,operate,query,version,search};

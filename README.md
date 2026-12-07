@@ -29,9 +29,9 @@ Für die Entwicklung laufen `npm run dev:api` und `npm run dev` in zwei Terminal
 
 ### Plattformen verbinden
 
-1. Kundenprofil und Plattform-Account unter **Kunden & Accounts** anlegen.
-2. Unter **Verbindungen** die registrierte Anbieter-App hinterlegen. Standard-Rückruf ist `http://127.0.0.1:3000/api/oauth/callback/<Plattform>` mit exakt einem von `YouTube`, `Instagram`, `TikTok` oder `Facebook`. Falls der Anbieter eine andere lokale Adresse akzeptiert, muss sie zum lokalen Server und zum angezeigten Callback-Pfad passen.
-3. **Anmelden** auswählen, beim Anbieter bestätigen und anschließend **Jetzt abrufen**. Bei mehreren Meta-Seiten oder anderen autorisierten Assets kann die offizielle ID angegeben werden.
+1. Die registrierte Entwickler-App einmal unter **Einstellungen → Plattform-Integrationen** hinterlegen. Der Dialog zeigt die lokale Standard-Callback-Adresse. Bestehende Entwickler-App-Konfigurationen können dort weiterverwendet werden.
+2. Unter **Verbindungen → Account verbinden** die Plattform und das Kundenprofil auswählen, sich beim Anbieter anmelden und den Zugriff bestätigen. Der Tracker übernimmt den autorisierten Namen, die externe ID und das verfügbare Profilbild. Bei mehreren autorisierten Accounts erscheint eine Auswahl nach Namen.
+3. **Jetzt abrufen** startet den ersten Abruf. Bei vorhandenem Import-Account kannst du **Account verbinden** in dessen Zeile nutzen und die bisherigen Messwerte dem bestehenden Tracker-Account zugeordnet lassen. Die Token-Erneuerung erfolgt im Backend während des Abrufs. Ein neuer Login wird bei abgelaufenem oder widerrufenem Zugriff angefordert.
 
 Für YouTube kannst du im Tracker die JSON-Datei der Google-**Desktop-App** hochladen. Der lokale Rückruf wird dabei automatisch gesetzt. Eine Schritt-für-Schritt-Anleitung führt durch den Google-Login, den ersten Abruf und das Trennen. [YouTube auf dem eigenen PC verbinden](HANDBUCH.md#youtube-lokal-verbinden)
 

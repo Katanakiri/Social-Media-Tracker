@@ -241,6 +241,160 @@ test('YouTube authorization and sync use official endpoints with a one-use PKCE 
   assert.equal(blocked.statusCode,403);
 });
 
+test('YouTube refills delayed days and renews persisted authorization after restart',async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-07T08:00:00Z')});
+  const data = await mkdtemp(join(tmpdir(),'tracker-youtube-'));
+  let instance = await makeApp({data,assets:false});
+  t.after(async () => {
+    await instance.app.close();
+    await rm(data,{recursive:true,force:true});
+  });
+  let refreshCount = 0;
+  let emptyReport = false;
+  let rejectedAccess = '';
+  const requested: Array<[string|null,string|null]> = [];
+  t.mock.method(globalThis,'fetch',async (input:URL | string,options?:RequestInit) => {
+    const url = new URL(input);
+    if (url.hostname === 'oauth2.googleapis.com') {
+      const body = new URLSearchParams(options?.body as URLSearchParams);
+      if (body.get('grant_type') === 'authorization_code') {
+        return Response.json({access_token:'initial-access',refresh_token:'initial-refresh',expires_in:3600});
+      }
+      refreshCount++;
+      assert.equal(body.get('grant_type'),'refresh_token');
+      assert.equal(body.get('refresh_token'),refreshCount === 1 ? 'initial-refresh' : 'rotated-refresh');
+      if (refreshCount === 1) return Response.json({access_token:'renewed-access',refresh_token:'rotated-refresh',expires_in:3600});
+      if (refreshCount === 2) return Response.json({access_token:'retried-access',expires_in:3600});
+      return Response.json({error:'invalid_grant',error_description:'provider detail is not logged'},{status:400});
+    }
+    if (url.hostname === 'youtubeanalytics.googleapis.com') {
+      const access = new Headers(options?.headers).get('authorization');
+      if (access === 'Bearer '+rejectedAccess) return Response.json({error:{code:401}},{status:401});
+      const dates = [url.searchParams.get('startDate'),url.searchParams.get('endDate')] as const;
+      requested.push([...dates]);
+      const columnHeaders = [{name:'views'},{name:'day'},{name:'likes'}];
+      if (dates[0] === range.start) return Response.json({columnHeaders,
+        rows:emptyReport ? [[null,range.start,null]] : [[50,range.start,0]]});
+      assert.equal(access,'Bearer renewed-access');
+      return Response.json({columnHeaders,rows:[[5,'2026-12-04']]});
+    }
+    if (url.hostname === 'www.googleapis.com' && url.pathname === '/youtube/v3/channels') {
+      return Response.json({items:[{id:'sample',snippet:{title:'Sample'}}]});
+    }
+    throw new Error('Unexpected mocked endpoint');
+  });
+  const call = (path:string,method:'GET'|'POST'|'PUT' = 'GET',payload?:object) =>
+    instance.app.inject({url:'/api'+path,method,payload,headers:{host:'127.0.0.1:3000'}});
+  const customer = (await call('/customers','POST',{name:'Existing customer',group:'Local group',email:'reports@example.org'})).json().id;
+  const account = (await call('/accounts','POST',{customerId:customer,platform:'YouTube',handle:'@sample'})).json().id;
+  assert.equal((await call('/providers/YouTube','PUT',{clientId:'fixture',clientSecret:'fixture-secret'})).statusCode,200);
+  const signIn = new URL((await call('/accounts/'+account+'/connect','POST',{})).json().url);
+  assert.equal((await call('/oauth/callback/YouTube?code=test&state='+signIn.searchParams.get('state'))).headers.location,'/?connection=ok#connections');
+  const sync = '/accounts/'+account+'/sync';
+  assert.equal((await call(sync,'POST',range)).statusCode,200);
+  emptyReport = true;
+  assert.equal((await call(sync,'POST',range)).statusCode,200);
+  const metric = (day:string,key:string) => ({...instance.db.prepare('SELECT value,status FROM observations WHERE accountId=? AND day=? AND metric=?').get(account,day,key)});
+  assert.deepEqual(metric(range.start,'views'),{value:50,status:'observed'});
+  assert.deepEqual(metric(range.start,'likes'),{value:0,status:'observed'});
+  assert.deepEqual(metric(range.end,'views'),{value:null,status:'missing'});
+  const rule = await call('/automations','PUT',{kind:'sync',scope:'customer',target:customer,enabled:true,
+    hour:9,every:1,mode:'archive',recipients:[],timeZone:'UTC'});
+  assert.equal(rule.statusCode,200,rule.body);
+
+  await instance.app.close();
+  const priorVersion = new DatabaseSync(join(data,'tracker.sqlite'));
+  try { priorVersion.exec('ALTER TABLE accounts DROP COLUMN connectionImage; PRAGMA user_version=2'); }
+  finally { priorVersion.close(); }
+  instance = await makeApp({data,assets:false});
+  assert.equal(instance.db.prepare('PRAGMA user_version').get()?.user_version,3);
+  const state = (await call('/state')).json();
+  assert.equal(state.customers[0].email,'reports@example.org');
+  assert.equal(state.customers[0].group,'Local group');
+  assert.equal(state.accounts[0].id,account);
+  assert.equal(state.connectors.YouTube,true);
+  assert.equal((await call('/automations')).json().rules[0].id,rule.json().id);
+  assert.deepEqual(metric(range.start,'views'),{value:50,status:'observed'});
+
+  t.mock.timers.setTime(Date.parse('2026-12-07T09:01:00Z'));
+  await instance.automation.tick();
+  assert.equal(refreshCount,1);
+  assert.deepEqual(requested.at(-1),['2026-12-03','2026-12-06']);
+  assert.equal((await call('/automations')).json().jobs[0].status,'done');
+  assert.deepEqual(metric('2026-12-04','views'),{value:5,status:'observed'});
+  assert.deepEqual(metric('2026-12-04','likes'),{value:null,status:'pending'});
+  const logs = '/accounts/'+account+'/logs';
+  assert.match((await call(logs)).json()[0].message,/OAuth access renewed/);
+
+  rejectedAccess = 'renewed-access';
+  t.mock.timers.setTime(Date.parse('2026-12-07T09:15:00Z'));
+  assert.equal((await call(sync,'POST',range)).statusCode,200);
+  assert.equal(refreshCount,2);
+  t.mock.timers.setTime(Date.parse('2026-12-07T10:16:00Z'));
+  const expired = await call(sync,'POST',range);
+  assert.equal(expired.statusCode,401);
+  assert.equal((await call('/state')).json().accounts[0].connectionStatus,'reauthorize');
+  assert.equal(refreshCount,3);
+  assert.match((await call(logs)).json()[0].message,/Reconnect the account/);
+  assert.doesNotMatch((await call(logs)).body,/rotated-refresh|access-token|provider detail/);
+});
+
+test('one developer app connects discovered accounts straight to customer profiles',async t => {
+  const {app,db} = await makeApp({database:':memory:',assets:false});
+  t.after(() => app.close());
+  let channels = ['channel-north'];
+  t.mock.method(globalThis,'fetch',async (input:URL | string,options?:RequestInit) => {
+    const url = new URL(input);
+    if (url.hostname === 'oauth2.googleapis.com') {
+      assert.equal(new URLSearchParams(options?.body as URLSearchParams).get('client_secret'),'fixture-secret');
+      return Response.json({access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:3600});
+    }
+    if (url.hostname === 'www.googleapis.com' && url.pathname === '/youtube/v3/channels' && url.searchParams.has('mine')) {
+      return Response.json({items:channels.map(id => ({id,snippet:{title:id,customUrl:'@'+id,
+        thumbnails:{default:{url:'https://example.org/'+id+'.png'}}}}))});
+    }
+    throw new Error('Unexpected mocked endpoint');
+  });
+  const call = (path:string,method:'GET'|'POST'|'PUT' = 'GET',payload?:object) =>
+    app.inject({url:'/api'+path,method,payload,headers:{host:'127.0.0.1:3000'}});
+  const north = (await call('/customers','POST',{name:'Studio North'})).json().id;
+  const west = (await call('/customers','POST',{name:'Studio West'})).json().id;
+  assert.equal((await call('/providers/YouTube','PUT',{clientId:'fixture',clientSecret:'fixture-secret',apiKey:'fixture-api-key'})).statusCode,200);
+  assert.equal((await call('/providers/YouTube','PUT',{demographics:true})).statusCode,200);
+  const settings = await call('/providers/YouTube');
+  assert.deepEqual(settings.json(),{clientId:'fixture',demographics:true,hasClientSecret:true,hasApiKey:true});
+  assert.doesNotMatch(settings.body,/fixture-secret|fixture-api-key/);
+  const login = async (customerId:string) => {
+    const start = await call('/connections/start','POST',{provider:'YouTube',customerId});
+    assert.equal(start.statusCode,200,start.body);
+    const url = new URL(start.json().url);
+    assert.equal(url.searchParams.get('client_id'),'fixture');
+    return call('/oauth/callback/YouTube?code=fixture&state='+url.searchParams.get('state'));
+  };
+  assert.equal((await login(north)).headers.location,'/?connection=ok#connections');
+  assert.equal((await login(north)).headers.location,'/?connection=ok#connections');
+  assert.match(decodeURIComponent((await login(west)).headers.location ?? ''),/already assigned/);
+  assert.equal(db.prepare('SELECT count(*) AS total FROM accounts').get()?.total,1);
+  channels = ['channel-west','channel-side'];
+  const address = new URL((await login(west)).headers.location ?? '/', 'http://127.0.0.1:3000');
+  const pending = '/connections/pending/'+address.searchParams.get('chooseAccount');
+  const choice = await call(pending);
+  assert.equal(choice.statusCode,200,choice.body);
+  assert.equal(choice.json().customerId,west);
+  assert.deepEqual(choice.json().assets.map((item:{label:string}) => item.label),channels);
+  assert.doesNotMatch(choice.body,/fixture-access|fixture-refresh/);
+  assert.equal((await call(pending,'POST',{assetId:'unauthorized'})).statusCode,400);
+  assert.equal((await call(pending,'POST',{assetId:'channel-west'})).statusCode,200);
+  assert.equal((await call(pending,'POST',{assetId:'channel-side'})).statusCode,404);
+  const state = await call('/state');
+  assert.doesNotMatch(state.body,/fixture-secret|fixture-api-key|fixture-access|fixture-refresh/);
+  assert.deepEqual(state.json().accounts.map((item:{customerId:string;externalId:string;connectionLabel:string;connectionImage:string}) =>
+    [item.customerId,item.externalId,item.connectionLabel,item.connectionImage]),[
+    [north,'channel-north','channel-north','https://example.org/channel-north.png'],
+    [west,'channel-west','channel-west','https://example.org/channel-west.png'],
+  ]);
+});
+
 test('reports catch up idempotently and log review, skip, and latest decisions',async t => {
   const {app,db,automation} = await makeApp({database:':memory:',assets:false});
   t.after(() => app.close());

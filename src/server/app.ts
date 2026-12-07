@@ -21,8 +21,9 @@ import { catchupModes, dashboardRange, observationFields, today, type Account, t
 const payload = <T>(schema: z.ZodType<T>, value: unknown): T => schema.parse(value);
 const publicRoot = resolve('dist/web');
 const identifier = z.object({ id });
-const credentials = z.object({clientId:name,clientSecret:z.string().min(1).max(500),redirect:httpUrl.optional(),
-  graphVersion:z.string().regex(/^v\d{2}\.\d$/).optional(),monetary:z.boolean().default(false),demographics:z.boolean().default(false)});
+const credentials = z.object({clientId:name.optional(),clientSecret:z.string().min(1).max(500).optional(),
+  apiKey:z.string().max(500).optional(),redirect:httpUrl.nullable().optional(),
+  graphVersion:z.string().regex(/^v\d{2}\.\d$/).nullable().optional(),monetary:z.boolean().optional(),demographics:z.boolean().optional()});
 const timeZone = z.string().max(80).regex(/^[A-Za-z][A-Za-z0-9/_+.-]*$/).refine(value => {
   try { new Intl.DateTimeFormat('en',{timeZone:value}); return true; }
   catch { return false; }
@@ -119,7 +120,7 @@ export async function makeApp(options: Options = {}) {
     const accounts = accountList(db).map(account => {
       const customer = customers.find(customer => customer.id === account.customerId);
       const rule = customer && inheritedRule(rules,customer,'sync');
-      return {...account,nextSync:rule?.enabled ? rule.next : null};
+      return {...account,nextSync:rule?.enabled && !automation.paused && account.connectionStatus && account.connectionStatus !== 'reauthorize' ? rule.next : null};
     });
     return {customers, accounts, supported:supportedProviders, connectors:Object.fromEntries(supportedProviders.map(provider =>
       [provider,connectors.configured(provider)])), callbackBase:'http://127.0.0.1:'+port, schedulerPaused:automation.paused, smtp:!!secrets.get('smtp')};
@@ -253,22 +254,41 @@ export async function makeApp(options: Options = {}) {
   });
 
   const providerName = z.enum(supportedProviders);
+  const selectionId = z.object({id:z.string().regex(/^[A-Za-z0-9_-]{43}$/)});
+  const asset = z.string().regex(/^[\w-]{1,200}$/);
+  app.get('/api/providers/:provider',async request => {
+    const {provider} = payload(z.object({provider:providerName}),request.params);
+    return connectors.settings(provider);
+  });
   app.put('/api/providers/:provider',async request => {
     const {provider} = payload(z.object({provider:providerName}),request.params);
     connectors.configure(provider,payload(credentials,request.body));
     return {ok:true};
   });
+  app.post('/api/connections/start',async request => {
+    const {customerId,provider} = payload(z.object({customerId:id,provider:providerName}),request.body);
+    const customer = requireCustomer(customerId);
+    if (customer.demo) throw new ProviderError(400,'Create a real customer profile to connect an account');
+    return {url:connectors.start(provider,{customerId})};
+  });
+  app.get('/api/connections/pending/:id',async request => connectors.accountSelection(payload(selectionId,request.params).id));
+  app.post('/api/connections/pending/:id',async request => {
+    const {id:pending} = payload(selectionId,request.params);
+    const {assetId} = payload(z.object({assetId:asset}),request.body);
+    return {id:connectors.confirmAccount(pending,assetId)};
+  });
   app.post('/api/accounts/:id/connect',async request => {
     const account = requireAccount(payload(identifier,request.params).id);
-    const value = payload(z.object({assetId:z.string().regex(/^[\w-]{1,200}$/).optional()}),request.body);
+    const value = payload(z.object({assetId:asset.optional()}),request.body);
     if (account.demo) throw new ProviderError(400,'Create a real customer profile to connect an account');
-    return {url:connectors.start(payload(providerName,account.platform),account.id,value.assetId)};
+    return {url:connectors.start(payload(providerName,account.platform),{customerId:account.customerId,accountId:account.id},value.assetId)};
   });
   app.get('/api/oauth/callback/:provider',async (request,reply) => {
     const {provider} = payload(z.object({provider:providerName}),request.params);
     try {
       const query = payload(z.object({state:z.string().min(20).max(100),code:z.string().min(1).max(2000)}),request.query);
-      await connectors.finish(provider,query.state,query.code);
+      const pending = await connectors.finish(provider,query.state,query.code);
+      if (pending) return reply.redirect('/?chooseAccount='+pending+'#connections');
       return reply.redirect('/?connection=ok#connections');
     } catch (error) {
       const reason = error instanceof ProviderError ? error.message : 'Authorization declined or invalid';

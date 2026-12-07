@@ -2,14 +2,18 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { dayOffset, today, type Observation, type Platform, type Content } from '../shared/model.ts';
 import { addObservations, transaction } from './store.ts';
+import { scheduledDay } from './schedule.ts';
 import type { SecretStore } from './secrets.ts';
 
 export const supportedProviders = ['YouTube','Instagram','TikTok','Facebook'] as const;
 export type Provider = typeof supportedProviders[number];
-export interface AppCredentials { clientId: string; clientSecret: string; redirect?: string; graphVersion?: string; monetary?: boolean; demographics?: boolean }
+export const youtubeReportingLagDays = 3;
+export interface AppCredentials { clientId: string; clientSecret: string; apiKey?: string; redirect?: string | null; graphVersion?: string | null; monetary?: boolean; demographics?: boolean }
 interface Token { access_token: string; refresh_token?: string; expires_in?: number; expiresAt?: number }
-interface Attempt { provider: Provider; accountId: string; assetId?: string; verifier: string; redirect: string; expires: number; claimed?: boolean }
-interface Asset { id: string; label: string; accessToken?: string }
+type Target = {customerId:string;accountId?:string};
+interface Attempt extends Target { provider: Provider; assetId?: string; verifier: string; redirect: string; expires: number; claimed?: boolean }
+interface Asset { id: string; label: string; photo?:string; handle?:string; accessToken?: string }
+interface AccountSelection extends Target {provider:Provider;assets:Asset[];token:Token;expires:number}
 type Post = Omit<Content,'id'> & {externalId:string};
 interface SyncData {
   observations: Observation[]; posts: Post[]; quota?: string;
@@ -38,11 +42,10 @@ function endpoint(base: string, params: Record<string,string> = {}) {
   return url;
 }
 
-function assetSelection(assets: Asset[], id?: string) {
-  const asset = id ? assets.find(asset => asset.id === id) : assets.length === 1 ? assets[0] : undefined;
-  if (!asset) throw new ProviderError(400, assets.length > 1 ? 'Enter the official account or page ID when connecting multiple eligible accounts'
-    : 'No eligible account found for this authorization');
-  return asset;
+function profilePhoto(value?:string) {
+  const url = value && URL.parse(value);
+  return url && url.protocol === 'https:' && !url.username && !url.password && !url.port
+    && !url.searchParams.has('access_token') && !url.searchParams.has('refresh_token') ? url.href : undefined;
 }
 
 async function request<T>(url: URL | string, init?: RequestInit): Promise<{body: T; response: Response}> {
@@ -51,8 +54,15 @@ async function request<T>(url: URL | string, init?: RequestInit): Promise<{body:
   catch { throw new ProviderError(503,'Provider unreachable'); }
   const body = await response.json().catch(() => null);
   if (!response.ok || !body || body.error && body.error.code !== 'ok') {
+    const host = new URL(url).hostname;
+    if ((url === catalog.YouTube.token || url === catalog.TikTok.token) && body?.error === 'invalid_grant'
+      || host === 'graph.facebook.com' && body?.error?.code === 190
+      || host === 'open.tiktokapis.com' && body?.error?.code === 'access_token_invalid') {
+      throw new ProviderError(401,'Authorization expired or was revoked. Reconnect the account.');
+    }
     const limited = response.status === 429 || body?.error?.code === 'rate_limit_exceeded'
-      || body?.error?.errors?.some?.((error: {reason?:string}) => ['quotaExceeded','rateLimitExceeded'].includes(error.reason ?? ''));
+      || body?.error?.errors?.some?.((error: {reason?:string}) =>
+        ['dailyLimitExceeded','quotaExceeded','rateLimitExceeded','userRateLimitExceeded'].includes(error.reason ?? ''));
     const retry = response.headers.get('retry-after');
     const wait = retry && /^\d+$/.test(retry) ? Date.now() + Number(retry)*1000 : Date.parse(retry ?? '');
     throw new ProviderError(limited ? 429 : response.status >= 400 ? response.status : 400,
@@ -70,21 +80,25 @@ function addMetric(result: SyncData, accountId: string, day: string, metric: Obs
   if (Number.isFinite(value) && value >= 0) result.observations.push({accountId,day,metric,value,currency,status:'observed',source:'api'});
 }
 
-async function selectAsset(provider: Provider, config: AppCredentials, token: Token, assetId?: string): Promise<Asset> {
+async function availableAssets(provider: Provider, config: AppCredentials, token: Token): Promise<Asset[]> {
   const auth = bearer(token.access_token);
   if (provider === 'YouTube') {
-    const {body} = await request<{items?: Array<{id:string;snippet:{title:string}}> }>(
+    const {body} = await request<{items?: Array<{id:string;snippet:{title:string;customUrl?:string;thumbnails?:{default?:{url?:string}}}}> }>(
       endpoint('https://www.googleapis.com/youtube/v3/channels',{part:'snippet',mine:'true',maxResults:'50'}),auth);
-    return assetSelection((body.items ?? []).map(item => ({id:item.id,label:item.snippet.title})),assetId);
+    return (body.items ?? []).map(({id,snippet}) => ({id,label:snippet.title,
+      photo:profilePhoto(snippet.thumbnails?.default?.url),handle:snippet.customUrl}));
   }
   if (provider === 'TikTok') {
-    const {body} = await request<{data:{user:{open_id:string;display_name:string}}}>(
-      endpoint('https://open.tiktokapis.com/v2/user/info/',{fields:'open_id,display_name'}),auth);
+    const {body} = await request<{data:{user:{open_id:string;display_name:string;avatar_url?:string}}}>(
+      endpoint('https://open.tiktokapis.com/v2/user/info/',{fields:'open_id,display_name,avatar_url'}),auth);
     if (!body.data?.user?.open_id) throw new ProviderError(400,'TikTok returned no account');
-    return assetSelection([{id:body.data.user.open_id,label:body.data.user.display_name}],assetId);
+    const user = body.data.user;
+    return [{id:user.open_id,label:user.display_name,photo:profilePhoto(user.avatar_url)}];
   }
-  type Page = {id:string;name:string;access_token?:string;instagram_business_account?:{id:string;username?:string}};
-  const fields = provider === 'Instagram' ? 'id,name,access_token,instagram_business_account{id,username}' : 'id,name,access_token';
+  type Page = {id:string;name:string;access_token?:string;picture?:{data?:{url?:string}};
+    instagram_business_account?:{id:string;name?:string;username?:string;profile_picture_url?:string}};
+  const fields = provider === 'Instagram' ? 'id,name,access_token,instagram_business_account{id,name,username,profile_picture_url}'
+    : 'id,name,access_token,picture{url}';
   const pages: Page[] = [];
   let after = '';
   for (let page=0; page<5; page++) {
@@ -94,42 +108,41 @@ async function selectAsset(provider: Provider, config: AppCredentials, token: To
     after = body.paging?.next ? body.paging.cursors?.after ?? '' : '';
     if (!after) break;
   }
-  return assetSelection(pages.flatMap(page => {
+  return pages.flatMap(page => {
     if (!page.access_token) return [];
-    if (provider === 'Facebook') return [{id:page.id,label:page.name,accessToken:page.access_token}];
+    if (provider === 'Facebook') return [{id:page.id,label:page.name,photo:profilePhoto(page.picture?.data?.url),accessToken:page.access_token}];
     const account = page.instagram_business_account;
-    return account ? [{id:account.id,label:account.username ?? page.name,accessToken:page.access_token}] : [];
-  }),assetId);
+    return account ? [{id:account.id,label:account.name || account.username || page.name,
+      handle:account.username ? '@'+account.username : undefined,photo:profilePhoto(account.profile_picture_url),accessToken:page.access_token}] : [];
+  });
 }
 
 async function youtube(accountId: string, asset: Asset, token: Token, start: string, end: string, config: AppCredentials, historical: boolean): Promise<SyncData> {
   const data: SyncData = {observations:[],posts:[]};
   const auth = bearer(token.access_token);
+  const recent = dayOffset(scheduledDay(new Date().toISOString(),'America/Los_Angeles'),-youtubeReportingLagDays);
   const known = {views:'views',likes:'likes',comments:'comments',shares:'shares',estimatedMinutesWatched:'watchMinutes',
     averageViewPercentage:'retention',estimatedRevenue:'revenue',subscribersGained:'subscribersGained'} as const;
   type Response = {columnHeaders?: Array<{name: keyof typeof known | 'day'}>; rows?: Array<Array<number|string>>};
-  const query = async (keys: string, currency = '') => {
+  const query = async (keys: Array<keyof typeof known>, currency = '') => {
     const {body} = await request<Response>(endpoint('https://youtubeanalytics.googleapis.com/v2/reports',{
-      ids:'channel==' + asset.id, startDate:start, endDate:end, dimensions:'day', metrics:keys, sort:'day', ...(currency ? {currency} : {}),
+      ids:'channel==' + asset.id, startDate:start, endDate:end, dimensions:'day', metrics:keys.join(','), sort:'day', ...(currency ? {currency} : {}),
     }),auth);
-    const days = new Set<string>();
-    for (const row of body.rows ?? []) {
-      const day = String(row[0]);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
-      days.add(day);
-      body.columnHeaders?.forEach(({name}, index) => {
-        if (name !== 'day' && known[name]) addMetric(data,accountId,day,known[name],row[index],currency);
-      });
-    }
+    const columns = body.columnHeaders?.map(({name}) => name) ?? [];
+    const dayIndex = columns.indexOf('day');
+    const days = new Map((body.rows ?? []).map(row => [row[dayIndex],row]));
+    const selection = keys.map(key => ({metric:known[key],index:columns.indexOf(key)}));
     for (let day=start; day<=end; day=dayOffset(day,1)) {
-      if (days.has(day)) continue;
-      for (const key of keys.split(',') as Array<keyof typeof known>) {
-        data.observations.push({accountId,day,metric:known[key],value:null,status:day >= dayOffset(today(),-3) ? 'pending' : 'missing',currency,source:'api'});
+      const row = days.get(day);
+      for (const {metric,index} of selection) {
+        const value = metricNumber(row?.[index]);
+        data.observations.push({accountId,day,metric,value,currency,source:'api',
+          status:value !== null ? 'observed' : day >= recent ? 'pending' : 'missing'});
       }
     }
   };
-  await query('views,likes,comments,shares,estimatedMinutesWatched,averageViewPercentage,subscribersGained');
-  if (config.monetary) await query('estimatedRevenue','EUR');
+  await query(['views','likes','comments','shares','estimatedMinutesWatched','averageViewPercentage','subscribersGained']);
+  if (config.monetary) await query(['estimatedRevenue'],'EUR');
   if (config.demographics) {
     try {
       const {body} = await request<Response>(endpoint('https://youtubeanalytics.googleapis.com/v2/reports',{
@@ -231,6 +244,7 @@ export class Connectors {
   #db: DatabaseSync;
   #secrets: SecretStore;
   #attempts = new Map<string,Attempt>();
+  #selections = new Map<string,AccountSelection>();
   #running = new Set<string>();
   #port: number;
 
@@ -241,26 +255,49 @@ export class Connectors {
   }
 
   configured(provider: Provider) { return !!this.#secrets.get<AppCredentials>('provider:' + provider); }
-  configure(provider: Provider, config: AppCredentials) { this.#secrets.put('provider:' + provider,config); }
+  settings(provider:Provider) {
+    const stored: Partial<AppCredentials> = this.#secrets.get<AppCredentials>('provider:'+provider) ?? {};
+    const {clientSecret,apiKey,...settings} = stored;
+    return {...settings,hasClientSecret:!!clientSecret,hasApiKey:!!apiKey};
+  }
+  configure(provider: Provider, config: Partial<AppCredentials>) {
+    const stored = this.#secrets.get<AppCredentials>('provider:'+provider);
+    const next = {...stored,...config};
+    if (!next.clientId || !next.clientSecret) throw new ProviderError(400,'Enter the developer app’s client ID and secret');
+    this.#redirect(provider,next.redirect);
+    this.#secrets.put('provider:' + provider,next);
+    if (stored && (stored.clientId !== next.clientId || stored.clientSecret !== next.clientSecret || stored.redirect !== next.redirect)) {
+      for (const [key,attempt] of this.#attempts) if (attempt.provider === provider) this.#attempts.delete(key);
+      for (const [key,selection] of this.#selections) if (selection.provider === provider) this.#selections.delete(key);
+    }
+  }
   isSyncing(accountId: string) { return this.#running.has(accountId); }
 
-  start(provider: Provider, accountId: string, assetId?: string) {
-    if (this.isSyncing(accountId)) throw new ProviderError(409,'Wait until the current sync finishes');
-    const config = this.#config(provider);
-    const redirect = config.redirect || 'http://127.0.0.1:' + this.#port + redirectPath(provider);
+  #redirect(provider:Provider, custom?:string|null) {
+    const redirect = custom || 'http://127.0.0.1:' + this.#port + redirectPath(provider);
     const destination = new URL(redirect);
     const local = ['127.0.0.1','localhost','[::1]'].includes(destination.hostname);
     if (!local || !['http:','https:'].includes(destination.protocol) || destination.pathname !== redirectPath(provider)
       || destination.search || destination.hash || destination.username || destination.password) {
       throw new ProviderError(400,'Use a registered local callback for this provider');
     }
+    return redirect;
+  }
+
+  start(provider: Provider, target: Target, assetId?: string) {
+    if (target.accountId && this.isSyncing(target.accountId)) throw new ProviderError(409,'Wait until the current sync finishes');
+    const config = this.#config(provider);
+    const redirect = this.#redirect(provider,config.redirect);
     for (const [key,attempt] of this.#attempts) {
-      if (attempt.expires <= Date.now() || attempt.accountId === accountId) this.#attempts.delete(key);
+      if (attempt.expires <= Date.now() || target.accountId && attempt.accountId === target.accountId) this.#attempts.delete(key);
     }
-    if (this.#attempts.size >= 100) throw new ProviderError(429,'Too many pending authorizations');
+    for (const [key,selection] of this.#selections) {
+      if (selection.expires <= Date.now() || target.accountId && selection.accountId === target.accountId) this.#selections.delete(key);
+    }
+    if (this.#attempts.size+this.#selections.size >= 100) throw new ProviderError(429,'Too many pending authorizations');
     const state = csrfState(), verifier = csrfState();
     const challenge = createHash('sha256').update(verifier).digest('base64url');
-    this.#attempts.set(state,{provider,accountId,assetId,verifier,redirect,expires:Date.now()+600000});
+    this.#attempts.set(state,{...target,provider,assetId,verifier,redirect,expires:Date.now()+600000});
     const options = {redirect_uri:redirect,response_type:'code',state};
     if (provider === 'YouTube') return endpoint(catalog.YouTube.authorize,{...options,client_id:config.clientId,
       scope:'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly'
@@ -285,26 +322,80 @@ export class Connectors {
       const config = this.#config(provider);
       const token = await this.#token(provider,config,
         {grant_type:'authorization_code',code,redirect_uri:attempt.redirect,...(!isMeta(provider) ? {code_verifier:attempt.verifier} : {})});
-      const asset = await selectAsset(provider,config,token,attempt.assetId);
+      let assets = await availableAssets(provider,config,token);
       if (!this.#attempts.has(state)) throw new ProviderError(409,'Authorization was cancelled');
-      if (this.isSyncing(attempt.accountId)) throw new ProviderError(409,'Wait until the current sync finishes');
-      const account = this.#db.prepare(`SELECT a.id,a.externalId FROM accounts a JOIN customers c ON c.id=a.customerId
-        WHERE a.id=? AND c.workspace='local' AND a.platform=?`).get(attempt.accountId,provider);
-      if (!account) throw new ProviderError(404,'Account removed');
-      if (account.externalId && account.externalId !== asset.id) {
-        throw new ProviderError(409,'This profile is linked to a different channel. Create a separate platform account to keep its history distinct.');
+      if (attempt.assetId) assets = assets.filter(asset => asset.id === attempt.assetId);
+      if (!assets.length) throw new ProviderError(400,'No eligible account found for this authorization');
+      if (attempt.accountId) {
+        const account = this.#db.prepare('SELECT externalId FROM accounts WHERE id=? AND customerId=? AND platform=?')
+          .get(attempt.accountId,attempt.customerId,provider);
+        if (!account) throw new ProviderError(404,'Account removed');
+        if (account.externalId) {
+          assets = assets.filter(asset => asset.id === account.externalId);
+          if (!assets.length) throw new ProviderError(409,'This profile is linked to a different channel. Create a separate platform account to keep its history distinct.');
+        }
       }
-      transaction(this.#db, () => {
-        this.#secrets.put('account:' + attempt.accountId,{token,asset});
-        this.#db.prepare("UPDATE accounts SET externalId=?,connectionLabel=?,connectionStatus='connected',connectionError=NULL WHERE id=?")
-          .run(asset.id,asset.label,attempt.accountId);
-      });
+      if (assets.length === 1) {
+        this.#saveAccount(attempt,provider,assets[0],token);
+        return;
+      }
+      const selection = csrfState();
+      this.#selections.set(selection,{provider,customerId:attempt.customerId,accountId:attempt.accountId,assets,token,expires:Date.now()+600000});
+      return selection;
     } finally { this.#attempts.delete(state); }
+  }
+
+  accountSelection(id:string) {
+    const {provider,customerId,assets} = this.#selection(id);
+    return {provider,customerId,assets:assets.map(({id,label,photo,handle}) => ({id,label,photo,handle}))};
+  }
+
+  confirmAccount(id:string,assetId:string) {
+    const pending = this.#selection(id);
+    const asset = pending.assets.find(item => item.id === assetId);
+    if (!asset) throw new ProviderError(400,'Choose an authorized account');
+    const accountId = this.#saveAccount(pending,pending.provider,asset,pending.token);
+    this.#selections.delete(id);
+    return accountId;
+  }
+
+  #selection(id:string) {
+    const pending = this.#selections.get(id);
+    if (pending && pending.expires > Date.now()) return pending;
+    this.#selections.delete(id);
+    throw new ProviderError(404,'Account selection expired. Start the connection again.');
+  }
+
+  #saveAccount(target:Target, provider:Provider, asset:Asset, token:Token) {
+    const customer = this.#db.prepare("SELECT id FROM customers WHERE id=? AND workspace='local' AND demo=0").get(target.customerId);
+    if (!customer) throw new ProviderError(404,'Customer profile no longer available');
+    const duplicate = this.#db.prepare(`SELECT a.id,a.customerId FROM accounts a JOIN customers c ON c.id=a.customerId
+      WHERE c.workspace='local' AND a.platform=? AND a.externalId=? ORDER BY a.customerId=? DESC LIMIT 1`)
+      .get(provider,asset.id,target.customerId);
+    const account = target.accountId ? this.#db.prepare('SELECT id,externalId FROM accounts WHERE id=? AND customerId=? AND platform=?')
+      .get(target.accountId,target.customerId,provider) : undefined;
+    if (target.accountId && !account) throw new ProviderError(404,'Account removed');
+    if (account?.externalId && account.externalId !== asset.id) throw new ProviderError(409,'This profile is linked to a different channel.');
+    if (duplicate && duplicate.id !== account?.id && (account || duplicate.customerId !== target.customerId)) {
+      throw new ProviderError(409,'This platform account is already assigned. Use its existing connection.');
+    }
+    const existing = account?.id ?? duplicate?.id;
+    const accountId = String(existing ?? randomUUID());
+    if (this.isSyncing(accountId)) throw new ProviderError(409,'Wait until the current sync finishes');
+    transaction(this.#db, () => {
+      if (!existing) this.#db.prepare('INSERT INTO accounts (id,customerId,platform,handle) VALUES (?,?,?,?)')
+        .run(accountId,target.customerId,provider,(asset.handle || asset.label || provider).slice(0,120));
+      this.#secrets.put('account:' + accountId,{token,asset});
+      this.#db.prepare("UPDATE accounts SET externalId=?,connectionLabel=?,connectionImage=?,connectionStatus='connected',connectionError=NULL WHERE id=?")
+        .run(asset.id,asset.label,asset.photo ?? null,accountId);
+    });
+    return accountId;
   }
 
   disconnect(accountId: string) {
     if (this.isSyncing(accountId)) throw new ProviderError(409,'Wait until the current sync finishes');
     for (const [key,attempt] of this.#attempts) if (attempt.accountId === accountId) this.#attempts.delete(key);
+    for (const [key,selected] of this.#selections) if (selected.accountId === accountId) this.#selections.delete(key);
     transaction(this.#db, () => {
       this.#secrets.remove('account:' + accountId);
       this.#db.prepare('UPDATE accounts SET connectionStatus=NULL,connectionError=NULL,quota=NULL WHERE id=?').run(accountId);
@@ -345,18 +436,30 @@ export class Connectors {
     if (!connection) throw new ProviderError(400,'Authorize this account first');
     this.#running.add(accountId);
     try {
-      if (connection.token.expiresAt && connection.token.expiresAt < Date.now()+60000 && (!isMeta(provider) || !connection.asset.accessToken)) {
+      let renewed = false;
+      const renew = async () => {
         const refresh = connection.token.refresh_token;
         if (!refresh) throw new ProviderError(401,'Authorization expired. Reconnect the account.');
         connection.token = await this.#token(provider,config,{grant_type:'refresh_token',refresh_token:refresh});
         connection.token.refresh_token ??= refresh;
         this.#secrets.put('account:' + accountId,connection);
+        renewed = true;
+      };
+      if (connection.token.expiresAt && connection.token.expiresAt < Date.now()+60000 && (!isMeta(provider) || !connection.asset.accessToken)) {
+        await renew();
       }
       if (historical && (provider === 'TikTok' || provider === 'Facebook'))
         throw new ProviderError(422,'The connected product does not provide these historical snapshots');
-      const data = provider === 'YouTube' ? await youtube(accountId,connection.asset,connection.token,start,end,config,historical)
-        : provider === 'TikTok' ? await tiktok(accountId,connection.token)
-        : await meta(provider,config,accountId,connection.asset,connection.token,start,end,historical);
+      const pull = () => provider === 'YouTube' ? youtube(accountId,connection.asset,connection.token,start,end,config,historical)
+        : provider === 'TikTok' ? tiktok(accountId,connection.token)
+        : meta(provider,config,accountId,connection.asset,connection.token,start,end,historical);
+      let data: SyncData;
+      try { data = await pull(); }
+      catch (error) {
+        if (isMeta(provider) || renewed || !(error instanceof ProviderError) || error.code !== 401) throw error;
+        await renew();
+        data = await pull();
+      }
       addObservations(this.#db,data.observations);
       const put = this.#db.prepare(`INSERT INTO contents VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         title=excluded.title,kind=excluded.kind,published=excluded.published,url=excluded.url,
@@ -377,14 +480,16 @@ export class Connectors {
         this.#db.prepare("UPDATE accounts SET lastSync=?,connectionStatus='connected',connectionError=NULL,quota=? WHERE id=?")
           .run(new Date().toISOString(),data.quota ?? null,accountId);
         this.#db.prepare("INSERT INTO sync_logs VALUES (?,?,?,'ok',?)")
-          .run(randomUUID(),accountId,new Date().toISOString(),data.observations.length + ' observations, ' + data.posts.length + ' contents');
+          .run(randomUUID(),accountId,new Date().toISOString(),`${start} – ${end} · ${data.observations.length} observations, ${data.posts.length} contents`
+            + (renewed ? ' · OAuth access renewed' : ''));
       });
       return { observations: data.observations.length, contents: data.posts.length };
     } catch (error) {
       const message = error instanceof ProviderError ? error.message : 'Sync failed';
       if (error instanceof ProviderError && error.retryAt) this.#db.prepare(`INSERT INTO preferences VALUES ('local',?,?)
         ON CONFLICT(workspace,name) DO UPDATE SET payload=excluded.payload`).run('cooldown:' + provider,String(error.retryAt));
-      this.#db.prepare("UPDATE accounts SET connectionStatus='error',connectionError=? WHERE id=?").run(message,accountId);
+      this.#db.prepare('UPDATE accounts SET connectionStatus=?,connectionError=? WHERE id=?')
+        .run(error instanceof ProviderError && error.code === 401 ? 'reauthorize' : 'error',message,accountId);
       this.#db.prepare("INSERT INTO sync_logs VALUES (?,?,?,'error',?)").run(randomUUID(),accountId,new Date().toISOString(),message);
       throw new ProviderError(error instanceof ProviderError ? error.code : 500,message);
     } finally { this.#running.delete(accountId); }

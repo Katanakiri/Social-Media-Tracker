@@ -5,10 +5,11 @@ import { comparisonPeriod, monthPeriods, periodDays } from '../shared/periods.ts
 const sourceOrder = { manual: 4, api: 3, import: 2, demo: 1 };
 
 export function accountList(db: DatabaseSync, query: Partial<Query> = {}) {
-  return db.prepare(`SELECT a.id,a.customerId,a.platform,a.handle,a.demo,a.lastSync,a.connectionStatus,a.connectionError,
+  return db.prepare(`SELECT a.id,a.customerId,a.platform,a.handle,a.demo,a.lastSync,a.connectionStatus,a.connectionError,a.connectionLabel,
     a.quota,c.name AS customer FROM accounts a JOIN customers c ON c.id=a.customerId
-    WHERE c.workspace='local' AND (?='' OR a.customerId=?) AND (?='' OR a.platform=?) AND (?='' OR a.id=?)
-    ORDER BY c.name,a.platform,a.handle`).all(query.customerId ?? '', query.customerId ?? '', query.platform ?? '', query.platform ?? '',
+    WHERE c.workspace='local' AND (?='' OR a.customerId=?) AND (?='' OR c."group"=?) AND (?='' OR a.platform=?) AND (?='' OR a.id=?)
+    ORDER BY c.name,a.platform,a.handle`).all(query.customerId ?? '',query.customerId ?? '',query.customerGroup ?? '',query.customerGroup ?? '',
+      query.platform ?? '', query.platform ?? '',
       query.accountId ?? '', query.accountId ?? '') as unknown as Analysis['accounts'];
 }
 
@@ -33,7 +34,7 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
   const hasReal = db.prepare("SELECT 1 FROM customers WHERE workspace='local' AND demo=0 LIMIT 1").get();
   const select = (selection: Partial<Query>) => {
     const accounts = accountList(db,selection);
-    return !selection.accountId && !selection.customerId && hasReal ? accounts.filter(account => !account.demo) : accounts;
+    return !selection.accountId && !selection.customerId && !selection.customerGroup && hasReal ? accounts.filter(account => !account.demo) : accounts;
   };
   const accounts = select(query);
   const comparison = query.compareAccountId || query.compareCustomerId || query.comparePlatform

@@ -186,6 +186,7 @@ test('scheduled reports use the local day and existing UTC rules keep their next
 test('YouTube authorization and sync use official endpoints with a one-use PKCE state',async t => {
   const {app,db} = await makeApp({database:':memory:',assets:false});
   t.after(() => app.close());
+  let authorizedChannel = 'sample';
   const handler = t.mock.method(globalThis,'fetch',async (input:URL | string,options?:RequestInit) => {
     const url = new URL(input);
     if (url.hostname === 'oauth2.googleapis.com') {
@@ -193,7 +194,9 @@ test('YouTube authorization and sync use official endpoints with a one-use PKCE 
       return Response.json({access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:3600});
     }
     if (url.hostname === 'youtubeanalytics.googleapis.com') return Response.json({columnHeaders:[{name:'day'},{name:'views'}],rows:[[range.start,50]]});
-    if (url.pathname === '/youtube/v3/channels' && url.searchParams.has('mine')) return Response.json({items:[{id:'sample',snippet:{title:'Sample'}}]});
+    if (url.pathname === '/youtube/v3/channels' && url.searchParams.has('mine')) {
+      return Response.json({items:[{id:authorizedChannel,snippet:{title:'Sample'}}]});
+    }
     if (url.pathname === '/youtube/v3/channels') return Response.json({items:[]});
     throw new Error('Unexpected provider request');
   });
@@ -209,6 +212,7 @@ test('YouTube authorization and sync use official endpoints with a one-use PKCE 
   assert.equal(url.hostname,'accounts.google.com');
   assert.equal(url.searchParams.get('redirect_uri'),'http://127.0.0.1:3000/api/oauth/callback/YouTube');
   assert.equal(url.searchParams.get('code_challenge_method'),'S256');
+  assert.match(url.searchParams.get('prompt') ?? '',/select_account/);
   const path = '/oauth/callback/YouTube?code=test&state='+url.searchParams.get('state');
   assert.equal((await inject(path)).headers.location,'/?connection=ok#connections');
   assert.notEqual((await inject(path)).headers.location,'/?connection=ok#connections');
@@ -217,6 +221,19 @@ test('YouTube authorization and sync use official endpoints with a one-use PKCE 
   assert.ok(sync.json().observations > 0);
   assert.equal(db.prepare("SELECT value FROM observations WHERE metric='views' AND day=?").get(range.start)?.value,50);
   assert.equal(db.prepare('SELECT payload FROM secrets WHERE id=?').get('account:'+id)?.payload?.toString().includes('fixture-access'),false);
+  assert.equal((await inject('/state')).json().accounts[0].connectionLabel,'Sample');
+  assert.equal((await inject('/accounts/'+id+'/disconnect','POST',{})).statusCode,200);
+  assert.equal(db.prepare('SELECT payload FROM secrets WHERE id=?').get('account:'+id),undefined);
+  assert.equal(db.prepare("SELECT value FROM observations WHERE metric='views' AND day=?").get(range.start)?.value,50);
+  const pending = new URL((await inject('/accounts/'+id+'/connect','POST',{})).json().url);
+  await inject('/accounts/'+id+'/disconnect','POST',{});
+  const cancelled = await inject('/oauth/callback/YouTube?code=test&state='+pending.searchParams.get('state'));
+  assert.notEqual(cancelled.headers.location,'/?connection=ok#connections');
+  authorizedChannel = 'other-channel';
+  const reconnect = new URL((await inject('/accounts/'+id+'/connect','POST',{})).json().url);
+  const redirected = await inject('/oauth/callback/YouTube?code=test&state='+reconnect.searchParams.get('state'));
+  assert.match(decodeURIComponent(redirected.headers.location ?? ''),/different channel/);
+  assert.equal(db.prepare('SELECT externalId FROM accounts WHERE id=?').get(id)?.externalId,'sample');
   assert.ok(handler.mock.calls.length >= 4);
   const blocked = await app.inject({url:'/api/demo',method:'POST',headers:{host:'127.0.0.1:3000',origin:'https://example.com'},payload:{}});
   assert.equal(blocked.statusCode,403);
@@ -231,14 +248,15 @@ test('reports catch up idempotently and log review, skip, and latest decisions',
   const template = await inject('/templates','POST',report);
   assert.equal(template.statusCode,200,template.body);
   for (const mode of ['archive','latest','all','review','skip']) {
-    const customer = await inject('/customers','POST',{name:mode});
+    const customer = await inject('/customers','POST',{name:mode,email:mode+'@example.org'});
     const account = await inject('/accounts','POST',{customerId:customer.json().id,platform:'YouTube',handle:'@'+mode});
     for (const day of ['2026-09-30','2026-10-01','2026-10-02']) {
       const observation = await inject('/observations','POST',{accountId:account.json().id,day,metric:'views',value:1,status:'observed'});
       assert.equal(observation.statusCode,200,observation.body);
     }
     const save = await inject('/automations','PUT',{kind:'reports',scope:'customer',target:customer.json().id,enabled:true,
-      hour:8,every:1,mode,templateId:template.json().id,recipients:['report@example.org']});
+      hour:8,every:1,mode,templateId:template.json().id,recipients:mode === 'latest' ? [] : ['report@example.org'],
+      useCustomerEmail:mode === 'latest'});
     assert.equal(save.statusCode,200,save.body);
     const id = save.json().id;
     const value = JSON.parse(String(db.prepare('SELECT payload FROM rules WHERE id=?').get(id)?.payload));
@@ -259,6 +277,8 @@ test('reports catch up idempotently and log review, skip, and latest decisions',
     if (mode === 'latest') assert.deepEqual(delivery,['archived','archived','queued']);
     if (mode === 'all') assert.deepEqual(delivery,['queued','queued','queued']);
   }
+  assert.deepEqual(db.prepare(`SELECT d.recipient FROM deliveries d JOIN reports r ON r.id=d.reportId
+    JOIN jobs j ON j.reportId=r.id JOIN customers c ON c.id=j.customerId WHERE c.name='latest'`).all().map(row => row.recipient),['latest@example.org']);
   assert.equal(deliver.mock.callCount(),4);
 });
 

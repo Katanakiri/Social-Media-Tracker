@@ -20,6 +20,12 @@ npm.cmd start -- --demo
 
 Lass das Terminal offen, solange du die App nutzt. **Strg+C** beendet den Server. Für weitere Starts nach dem ersten Build genügt `npm.cmd start` im Projektordner. Die Daten bleiben im Verzeichnis `data` erhalten. Für einen frischen Start mit eigener Datenerfassung kannst du **Einstellungen → Demo entfernen** verwenden oder von Anfang an `npm.cmd start` auf einem leeren Datenverzeichnis ausführen.
 
+### Eine vorhandene Installation aktualisieren
+
+1. Stoppe den Tracker mit **Strg+C** und sichere den bisherigen Ordner `data` vollständig. Er enthält auch die Schlüsseldatei `.key`, die bestehende Plattform- und Mailzugänge entschlüsselt. Bei einem abweichenden `SMT_DATA_DIR` oder `SMT_KEY_FILE` sichere die dort angegebenen Dateien.
+2. Lade die neue ZIP herunter und entpacke sie in einen neuen Ordner. Kopiere den vollständigen alten Ordner `data` hinein. Wenn du das Repository mit Git geklont hast, kannst du im bestehenden Projektordner `git pull` ausführen und dort weiterarbeiten. [Aktuelle ZIP herunterladen](https://github.com/Katanakiri/Social-Media-Tracker/archive/refs/heads/main.zip)
+3. Öffne PowerShell im aktualisierten Ordner und führe `npm.cmd ci`, `npm.cmd run build` und `npm.cmd start` aus. Die Datenbank wird beim Start aktualisiert.
+
 ### Wenn der Start auf Windows hakt
 
 | Meldung | Prüfen |
@@ -39,7 +45,7 @@ Lass das Terminal offen, solange du die App nutzt. **Strg+C** beendet den Server
 
 ## Kunden und Plattform-Accounts
 
-- **Neuer Kunde** legt ein Profil an. Du kannst einen Namen, eine Gruppe, eine Akzentfarbe und ein Logo im PNG- oder JPEG-Format hinterlegen. Gruppen sind später auch für gemeinsame Zeitpläne nutzbar.
+- **Neuer Kunde** legt ein Profil an. Du kannst eine Akzentfarbe, ein PNG- oder JPEG-Logo und eine **E-Mail für Berichte** hinterlegen. Die **Berichtsgruppe** ist optional. Trage beispielsweise bei **Studio Nord** und **Studio West** denselben Gruppennamen **Studio-Verbund** ein. Beide Kunden behalten dabei ihre eigenen Plattform-Accounts, Logos und E-Mail-Adressen.
 - **Account hinzufügen** ordnet dem Kunden eine Plattform und einen Accountnamen zu. Mit diesem Schritt stehen Dateiimport und manuelle Erfassung bereit. Der Live-Abruf wird separat unter **Verbindungen** eingerichtet.
 - Über das Zahnrad bearbeitest du die Kundendaten. **Kunde löschen** öffnet eine Bestätigung. Dabei werden verknüpfte Accounts, Messwerte, Zugangsdaten, Ziele und Kundenzeitpläne entfernt. Bestehende PDFs bleiben im Archiv. Ausstehende automatische Sendungen des Kunden werden gestoppt.
 
@@ -71,11 +77,19 @@ Leere Kennzahlzellen in dieser Tabellenform bleiben unberücksichtigt. In der Ze
 
 ## Berichte und PDF
 
-1. Öffne **Berichte** und lege Titel, Kunde, Plattform oder Account fest. Wähle den Zeitraum, den Vergleich und die Kennzahlen. Unter **Anderen Kunden oder Account vergleichen** stehen weitere Vergleichsfilter bereit.
-2. Wähle Sprache, Akzentfarbe, Layout und Diagramm. Bei einem Kunden mit hinterlegtem Logo erscheint es im Bericht. Die PDF-Übersicht zeigt Kennzahlenkarten und ein Diagramm. Die Detailseite enthält Vergleichswerte, durchschnittliche Tageswerte und Datenabdeckung.
-3. **Vorschau** zeigt das erzeugte PDF. **PDF erstellen** speichert es im **Berichtsarchiv**. Über **Vorlage speichern** kannst du die Konfiguration später wieder laden oder für geplante Berichte verwenden.
+1. Öffne **Berichte** und wähle Kunde oder Berichtsgruppe, Zeitraum und Vergleich. Bei Bedarf kannst du nach Plattform oder Account filtern. Unter **Anderen Kunden oder Account vergleichen** stehen weitere Vergleichsfilter bereit.
+2. Wähle für jede Kennzahl **Ausblenden**, **Nur Zahlen**, **Zahlen + Linie** oder **Zahlen + Balken**. **Übersichtsdiagramm: Aufrufe je Plattform** schaltet ein separates Ringdiagramm ein, sobald vollständige Aufrufzahlen vorliegen. Die Detailseite zeigt Vergleiche, Tagesdurchschnitte und Datenabdeckung.
+3. Wähle die Sprache des PDFs, Layout und Akzentfarbe. Der Standardtitel wechselt zwischen **Social-Media-Bericht** und **Social Media Report**. Ein eigener Titel bleibt erhalten. Das hinterlegte Kundenlogo erscheint im Einzelbericht.
+4. **Vorschau** öffnet das PDF. **PDF erstellen** speichert es im **Berichtsarchiv**. Wählst du eine Berichtsgruppe, enthält das PDF die Gesamtübersicht und die Zahlen je Kunde. **Einzel-PDFs erstellen** legt für dieselbe Auswahl zusätzlich separate Berichte je Kunde im Archiv ab.
+5. Über **Vorlage speichern** kannst du die Auswahl später wieder laden und in einem Zeitplan verwenden. Automatische Berichte berechnen ihre Zeiträume je Lauf. Bei festen Vergleichsdaten in der Vorlage verwenden sie den relativen Vorzeitraum.
 
-Automatische Berichte berechnen ihre Zeiträume je Lauf. Bei festen Vergleichsdaten in der gespeicherten Vorlage verwenden geplante Berichte den relativen Vorzeitraum.
+### Ein PDF direkt per E-Mail versenden
+
+1. Öffne unter **Kunden & Accounts** mit dem Zahnrad **Kunde bearbeiten**. Hinterlege die **E-Mail für Berichte**.
+2. Öffne **Automatisierungen → E-Mail einrichten**. Speichere SMTP-Host, Port, Absender und Zugangsdaten laut Mailanbieter. Öffne den Dialog erneut und klicke **Gespeicherten Zugang testen**. Der Test prüft die Verbindung, ohne eine Nachricht zu verschicken.
+3. Erstelle den Bericht und öffne im Archiv **Per E-Mail senden**. Kontrolliere die vorgeschlagene Adresse und bestätige mit **PDF jetzt senden**. Dafür brauchst du keinen Zeitplan. Bei mehreren hinterlegten Gruppenadressen wählst du den Empfänger. Diese Person bekommt das vollständige Gruppen-PDF. Für je ein PDF an Studio Nord und Studio West verwende die beiden Einzelberichte.
+
+PDFs aus älteren App-Versionen können ohne hinterlegte Kundenzuordnung im Archiv stehen. Erstelle sie für den direkten Versand erneut.
 
 ## Plattformen verbinden
 
@@ -88,17 +102,29 @@ Automatische Berichte berechnen ihre Zeiträume je Lauf. Bei festen Vergleichsda
 | LinkedIn, X, Twitch, Threads und weitere | Import und manuelle Erfassung. |
 
 1. Lege den Kunden und den Plattform-Account unter **Kunden & Accounts** an.
-2. Registriere eine passende OAuth-App beim Anbieter. Öffne **Verbindungen** im Tracker und hinterlege die Client-ID und das Client-Secret für die jeweilige Plattform. Verwende die angezeigte lokale Rückrufadresse. Sie enthält den exakten Plattformnamen, zum Beispiel `http://127.0.0.1:3000/api/oauth/callback/YouTube`.
+2. Registriere eine passende OAuth-App beim Anbieter. Öffne **Verbindungen** im Tracker und hinterlege die Client-ID und das Client-Secret für die jeweilige Plattform. Die angezeigte lokale Rückrufadresse muss zum offiziell erlaubten Rückruf des Anbieters passen.
 3. Klicke beim Account auf **Anmelden** und bestätige den Zugriff beim Anbieter. Falls mehrere zulässige Plattformkonten zur Auswahl stehen, kannst du die offizielle Konto- oder Seiten-ID angeben.
 4. Klicke **Jetzt abrufen**. Das **Protokoll** zeigt Abrufe und Fehler. Die Tabelle zeigt den Verbindungsstatus und, bei aktivem Zeitplan, den nächsten Abruf.
 
 Die verfügbaren Kennzahlen hängen von Freigaben, Kontotyp und Scopes ab. Die Live-Adapter sind mit nachgebildeten Anbieterantworten geprüft. Eine Abnahme mit echten Plattformzugängen steht separat aus. [OAuth-Einrichtung](LOCAL_AUTH.md) · [Plattformen und API-Grenzen](PLATFORM_APIS.md)
 
+### YouTube lokal verbinden
+
+1. Starte den Tracker auf deinem Windows-PC und öffne ihn im Browser über `http://127.0.0.1:3000/`. Lege unter **Kunden & Accounts** dein Kundenprofil und darin einen **YouTube**-Account an.
+2. Lege in der Google Cloud Console ein eigenes Projekt an. Aktiviere im Projekt **YouTube Data API v3** und **YouTube Analytics API**. [Google Cloud Console](https://console.cloud.google.com/) · [YouTube-API-Einrichtung](https://developers.google.com/youtube/v3/getting-started)
+3. Richte im selben Projekt unter **Google Auth Platform** die App-Informationen und den Zielgruppentyp ein. Füge bei einer externen App im Testmodus das Google-Konto, mit dem du deinen YouTube-Kanal verwaltest, als **Testnutzer** hinzu. Erstelle unter **Clients** eine OAuth-Client-ID vom Typ **Desktop-App** und lade ihre JSON-Datei herunter. [Google-OAuth für Desktop-Apps](https://developers.google.com/identity/protocols/oauth2/native-app) · [Google-OAuth-Projekt einrichten](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview)
+4. Öffne im Tracker **Verbindungen → OAuth einrichten** für YouTube. Lade die Desktop-JSON im Dialog und speichere. Der Tracker verwendet den lokalen Rückruf automatisch. Das Fenster zeigt dir die verwendete Adresse an. Der Login benötigt einen laufenden Tracker auf diesem PC und einen Browser auf demselben PC.
+5. Klicke neben deinem Account auf **Anmelden**. Wähle bei Google das richtige Konto und gegebenenfalls den richtigen Kanal. Erteile den Lesezugriff und kehre in den Tracker zurück. Der angezeigte Kanalname hilft beim Abgleich.
+6. Klicke **Jetzt abrufen** und schau unter **Dashboard** oder **Inhalte** nach den importierten Werten. Probiere einen Zeitraum bis gestern. Frische Daten können bei YouTube verzögert eintreffen. Bei einem Fehler findest du Details unter **Protokoll**. Bei einer externen Google-App im Testmodus können Refresh-Tokens nach sieben Tagen ablaufen und eine erneute Anmeldung erfordern. [Google-Regeln zur Token-Laufzeit](https://developers.google.com/identity/protocols/oauth2#expiration)
+
+**Verbindung trennen** entfernt den gespeicherten Zugriff aus dem Tracker und behält die bisherigen Messwerte. Für einen anderen YouTube-Kanal lege einen weiteren Tracker-Account an. **Account entfernen** unter **Kunden & Accounts** löscht auch die zugehörigen Messwerte. Den Zugriff kannst du zusätzlich direkt im Google-Konto widerrufen. [Verknüpfungen im Google-Konto](https://myaccount.google.com/connections)
+
 ## Automatisierungen, KPI-Ziele und E-Mail
 
-- Unter **Automatisierungen → Zeitplan** wählst du **Berichte**, **Datensynchronisation** oder **Backup**. Lege fest, ob die Regel für alle Kunden, eine Gruppe oder einen einzelnen Kunden gilt. Kundenspezifische Regeln haben Vorrang vor Gruppen- und globalen Regeln.
-- Lege ein Intervall in Tagen, eine lokale Stunde und die Zeitzone fest. Für Berichte wählst du zusätzlich eine Vorlage. Verpasste Berichtsläufe kannst du nur archivieren, alle oder nur den jüngsten versenden, manuell freigeben oder überspringen. Das Standardverhalten archiviert nachholbare PDFs und versendet den jüngsten versandfähigen Bericht, sobald Empfänger und SMTP eingerichtet sind.
-- **SMTP** öffnet die Einstellungen für Server, Port, Absender und Zugangsdaten. Trage die Angaben deines Mailanbieters ein. Plane einen Test mit deiner eigenen Adresse ein, bevor du Kunden als Empfänger einträgst.
+- Speichere für einen geplanten Bericht zuerst unter **Berichte** eine Vorlage. Öffne dann **Automatisierungen → Zeitplan**, wähle **Berichte**, die Vorlage, das Intervall in Tagen, die lokale Stunde und die Zeitzone. Lege fest, ob die Regel für alle Kunden, eine Gruppe oder einen einzelnen Kunden gilt. Kundenspezifische Regeln haben Vorrang vor Gruppen- und globalen Regeln.
+- Aktiviere bei Bedarf **An die hinterlegte Kunden-E-Mail senden**. Eine Gruppenregel erzeugt pro Kunde ein eigenes PDF und verwendet jeweils dessen Adresse. Feste Empfänger erhalten die Berichte für den gewählten Geltungsbereich zusätzlich. Ohne Empfänger landen die PDFs im Archiv. Die Zeitplanliste zeigt den nächsten Lauf und die Versandart.
+- Verpasste Berichtsläufe kannst du nur archivieren, alle oder nur den jüngsten versenden, manuell freigeben oder überspringen. Das Standardverhalten archiviert nachholbare PDFs und versendet den jüngsten versandfähigen Bericht, sobald Empfänger und SMTP eingerichtet sind. Freigabepflichtige Berichte findest du im Berichtsarchiv.
+- Für geplante **Datensynchronisation** oder **Backups** legst du einen eigenen Zeitplan an.
 - Die App muss für pünktliche geplante Läufe geöffnet sein. Der Neustart verarbeitet verpasste Läufe nach der jeweiligen Regel. Abrufe lassen sich nur innerhalb der verfügbaren Historie des Anbieters nachholen. Unter **Laufhistorie** siehst du erledigte, übersprungene und fehlgeschlagene Läufe.
 - Unter **KPI-Ziele → Ziel** kannst du für einen Kunden eine Kennzahl und einen Schwellenwert festlegen. Die Prüfung verwendet abgeschlossene Sieben-Tage-Fenster. Treffer und Laufprobleme erscheinen unter **Benachrichtigungen**.
 

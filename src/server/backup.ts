@@ -2,6 +2,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { databaseVersion } from './store.ts';
 
 export async function saveBackup(db: DatabaseSync, path: string) {
   await mkdir(dirname(path), {recursive:true, mode:0o700});
@@ -13,6 +14,7 @@ export async function saveBackup(db: DatabaseSync, path: string) {
       copy.exec(`PRAGMA secure_delete=ON; DELETE FROM secrets;
         UPDATE accounts SET connectionStatus=NULL,connectionError=NULL,quota=NULL;
         UPDATE reports SET delivery='archived' WHERE delivery IN ('queued','review');
+        DELETE FROM deliveries WHERE status='queued';
         UPDATE jobs SET status='skipped', detail='Paused after restore' WHERE status IN ('queued','running');
         INSERT INTO preferences VALUES ('local','schedulerPaused','true')
           ON CONFLICT(workspace,name) DO UPDATE SET payload='true';
@@ -30,8 +32,9 @@ export async function restoreBackup(input: string, dataDirectory: string) {
   const source = new DatabaseSync(input,{readOnly:true});
   await mkdir(dataDirectory,{recursive:true});
   try {
+    const version = Number(source.prepare('PRAGMA user_version').get()?.user_version);
     if (source.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok'
-      || source.prepare('PRAGMA user_version').get()?.user_version !== 1) throw new Error('Invalid tracker backup');
+      || !Number.isInteger(version) || version < 1 || version > databaseVersion) throw new Error('Invalid tracker backup');
     const backupFlag = source.prepare("SELECT payload FROM preferences WHERE workspace='local' AND name='schedulerPaused'").get();
     if (backupFlag?.payload !== 'true' || source.prepare('SELECT 1 FROM secrets LIMIT 1').get()) throw new Error('Expected an exported Tracker backup');
     const stage = target + '.' + randomUUID() + '.restore';

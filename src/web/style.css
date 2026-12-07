@@ -122,6 +122,9 @@ input[type=color] { padding:3px; }.form-grid input[type=file] { padding:7px; hei
 .template-picker{margin-bottom:13px;max-width:290px;}.stack{display:grid;gap:8px;margin-top:10px;font-size:12px;}
 .pagination,.audit { margin-top:13px; font-size:12px; }.audit summary{cursor:pointer;color:var(--accent);margin-bottom:6px;}
 .comparison-fields { margin-top: 10px; }
+.report-metrics { margin: 4px 0 0; min-width: 0; border: 1px solid var(--line); border-radius: 9px; padding: 12px; }
+.report-metrics legend { padding: 0 5px; font-size: 13px; font-weight: 650; }
+.report-metric-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(145px,1fr)); gap: 10px; margin-top: 12px; }
 .comparison-panel { margin-bottom: 16px; }
 .comparison-panel th small { margin-top: 3px; font-weight: 400; }
 .baseline-key::before { content: ''; display: inline-block; vertical-align: middle; width: 14px; margin-right: 5px; border-top: 1px dashed currentColor; }

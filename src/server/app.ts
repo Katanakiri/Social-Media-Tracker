@@ -10,7 +10,7 @@ import { openStore, addObservations, seedDemo, transaction } from './store.ts';
 import { analyze, accountList } from './analysis.ts';
 import { SecretStore } from './secrets.ts';
 import { Connectors, ProviderError, supportedProviders } from './connectors.ts';
-import { archiveReport, makePdf } from './reports.ts';
+import { archiveReport, archiveSeparateReports, groupCustomers, makePdf } from './reports.ts';
 import { saveBackup } from './backup.ts';
 import { exportRows, inspectImport, readImport } from './files.ts';
 import { Automation, inheritedRule, ruleList, type Rule } from './automation.ts';
@@ -29,7 +29,7 @@ const timeZone = z.string().max(80).regex(/^[A-Za-z][A-Za-z0-9/_+.-]*$/).refine(
 },'Use a valid IANA time zone');
 const ruleBody = z.object({kind:z.enum(['reports','sync','backup']),scope:z.enum(['global','group','customer']),
   target:z.string().max(120),enabled:z.boolean(),hour:z.number().int().min(0).max(23),every:z.number().int().min(1).max(90),
-  mode:z.enum(catchupModes),templateId:id.optional(),recipients:z.array(z.email()).max(15),timeZone:timeZone.optional()});
+  mode:z.enum(catchupModes),templateId:id.optional(),recipients:z.array(z.email()).max(15),useCustomerEmail:z.boolean().default(false),timeZone:timeZone.optional()});
 const fileType = z.enum(['csv','xlsx']);
 const importFile = z.object({format:fileType,data:z.base64().max(6_000_000)});
 const column = z.number().int().min(0).max(127);
@@ -97,6 +97,7 @@ export async function makeApp(options: Options = {}) {
   };
   const validReport = (body:unknown) => {
     const options = payload(reportOptions,body);
+    if (options.customerGroup && !groupCustomers(db,options.customerGroup).length) throw new ProviderError(404,'Customer group not found');
     for (const [customerId,accountId,platform] of [
       [options.customerId,options.accountId,options.platform],
       [options.compareCustomerId,options.compareAccountId,options.comparePlatform],
@@ -121,19 +122,22 @@ export async function makeApp(options: Options = {}) {
       return {...account,nextSync:rule?.enabled ? rule.next : null};
     });
     return {customers, accounts, supported:supportedProviders, connectors:Object.fromEntries(supportedProviders.map(provider =>
-      [provider,connectors.configured(provider)])), schedulerPaused:automation.paused, smtp:!!secrets.get('smtp')};
+      [provider,connectors.configured(provider)])), callbackBase:'http://127.0.0.1:'+port, schedulerPaused:automation.paused, smtp:!!secrets.get('smtp')};
   });
-  const customerBody = z.object({name,group:z.string().trim().max(80).default(''),color:color.default('#7657e8'),logo:logo.nullable().default(null)});
+  const customerBody = z.object({name,group:z.string().trim().max(80).default(''),color:color.default('#7657e8'),logo:logo.nullable().default(null),
+    email:z.union([z.email().max(254),z.literal('')]).optional()});
   app.post('/api/customers',async request => {
     const value = payload(customerBody,request.body), customerId = randomUUID();
-    db.prepare("INSERT INTO customers VALUES (?,'local',?,?,?,?,0)").run(customerId,value.name,value.group,value.logo,value.color);
+    db.prepare(`INSERT INTO customers (id,workspace,name,"group",logo,color,demo,email) VALUES (?,'local',?,?,?,?,0,?)`)
+      .run(customerId,value.name,value.group,value.logo,value.color,value.email ?? '');
     return {id:customerId};
   });
   app.put('/api/customers/:id',async request => {
     const customerId = payload(identifier,request.params).id;
-    requireCustomer(customerId);
+    const customer = requireCustomer(customerId);
     const value = payload(customerBody,request.body);
-    db.prepare('UPDATE customers SET name=?,"group"=?,logo=?,color=? WHERE id=?').run(value.name,value.group,value.logo,value.color,customerId);
+    db.prepare('UPDATE customers SET name=?,"group"=?,logo=?,color=?,email=? WHERE id=?')
+      .run(value.name,value.group,value.logo,value.color,value.email ?? customer.email,customerId);
     return {ok:true};
   });
   app.delete('/api/customers/:id',async request => {
@@ -286,10 +290,36 @@ export async function makeApp(options: Options = {}) {
     return db.prepare('SELECT time,status,message FROM sync_logs WHERE accountId=? ORDER BY time DESC LIMIT 50').all(account.id);
   });
 
-  app.get('/api/reports',async () => db.prepare("SELECT id,title,start,end,created,delivery FROM reports WHERE workspace='local' ORDER BY created DESC LIMIT 100").all());
+  app.get('/api/reports',async () => db.prepare("SELECT id,title,start,end,created,delivery,customerIds FROM reports WHERE workspace='local' ORDER BY created DESC LIMIT 100")
+    .all().map(row => ({...row,customerIds:JSON.parse(String(row.customerIds)) as string[]})));
   app.post('/api/reports/preview',async (request,reply) => reply.type('application/pdf')
     .send(await makePdf(db,validReport(request.body))));
   app.post('/api/reports',async request => ({id:await archiveReport(db,validReport(request.body))}));
+  app.post('/api/reports/separate',async request => {
+    const options = validReport(request.body);
+    if (!options.customerGroup) throw new ProviderError(400,'Choose a customer group to create separate reports');
+    return {ids:await archiveSeparateReports(db,options,groupCustomers(db,options.customerGroup))};
+  });
+  app.post('/api/reports/:id/send',async request => {
+    const reportId = payload(identifier,request.params).id;
+    const {customerId,email} = payload(z.object({customerId:id,email:z.email().max(254)}),request.body);
+    const report = requireReport(reportId);
+    const customer = requireCustomer(customerId);
+    const scoped = (JSON.parse(String(report.customerIds)) as string[]).includes(customerId);
+    if (!scoped || customer.email !== email) throw new ProviderError(409,'The confirmed address or customer does not match this report');
+    if (['review','queued'].includes(String(report.delivery))) throw new ProviderError(409,'Resolve the pending report delivery first');
+    if (!secrets.get('smtp')) throw new ProviderError(400,'Configure SMTP before sending reports');
+    const previous = db.prepare('SELECT status FROM deliveries WHERE reportId=? AND recipient=?').get(reportId,email);
+    if (previous?.status === 'sent') return {delivery:'sent',alreadySent:true};
+    if (previous) throw new ProviderError(409,'An earlier attempt could not be confirmed. Check the recipient mailbox first.');
+    transaction(db,() => {
+      db.prepare("INSERT INTO deliveries VALUES (?,?,'queued')").run(reportId,email);
+      db.prepare("UPDATE reports SET delivery='queued' WHERE id=?").run(reportId);
+    });
+    await automation.deliver(reportId,email);
+    const delivered = db.prepare('SELECT status FROM deliveries WHERE reportId=? AND recipient=?').get(reportId,email);
+    return {delivery:delivered?.status ?? 'uncertain',alreadySent:false};
+  });
   app.get('/api/reports/:id/pdf',async (request,reply) => {
     const report = requireReport(payload(identifier,request.params).id);
     return reply.header('Content-Disposition','inline; filename="report.pdf"').type('application/pdf').send(Buffer.from(report.pdf as Uint8Array));
@@ -345,6 +375,11 @@ export async function makeApp(options: Options = {}) {
     const value = payload(z.object({host:z.hostname(),port:z.number().int().min(1).max(65535),secure:z.boolean(),
       from:z.email(),user:z.string().max(200),password:z.string().max(500)}),request.body);
     secrets.put('smtp',value);
+    return {ok:true};
+  });
+  app.post('/api/smtp/verify',async () => {
+    try { await automation.verifyMail(); }
+    catch { throw new ProviderError(400,'SMTP verification failed. Check the host, TLS mode and credentials.'); }
     return {ok:true};
   });
   app.get('/api/goals',async () => db.prepare(`SELECT g.*,c.name AS customer FROM goals g JOIN customers c ON c.id=g.customerId

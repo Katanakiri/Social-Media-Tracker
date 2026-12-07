@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 import { accountList, analyze } from './analysis.ts';
-import { dailyBaseline, metricLabel, metrics, sourceLabel, type Analysis, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
+import { dailyBaseline, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
 import { periodDays } from '../shared/periods.ts';
+import { transaction } from './store.ts';
 
 const ink = '#18243b';
 const muted = '#4c5d76';
@@ -26,6 +27,7 @@ function text(doc:Doc, content:string, x:number, y:number, width:number, options
 }
 
 function scopeName(db:DatabaseSync, scope:Partial<Query>, t:Translate) {
+  if (scope.customerGroup) return [scope.customerGroup,scope.platform].filter(Boolean).join(' / ');
   if (scope.accountId) {
     const [account] = accountList(db,scope);
     return account ? [account.customer,account.platform,account.handle].join(' / ') : t('Kein Account in der Auswahl','No account in selection');
@@ -50,20 +52,35 @@ function reportFooter(doc:Doc, page:number, generated:string, t:Translate) {
   text(doc,String(page).padStart(2,'0'),doc.page.width-83,y+10,40,{size:9,color:muted,align:'right'});
 }
 
-function chart(doc:Doc, analysis:Analysis, options:ReportOptions, t:Translate, formats:NumberFormats, x:number,y:number,width:number) {
+type ReportChart = { kind:Chart; metric:Metric };
+
+function selectedCharts(analysis:Analysis, options:ReportOptions):ReportChart[] {
+  if (options.metricCharts || options.overviewChart !== undefined) {
+    const plan:ReportChart[] = options.overviewChart ? [{kind:'donut',metric:'views'}] : [];
+    for (const metric of new Set(options.metrics)) {
+      const kind = options.metricCharts?.[metric];
+      if (kind) plan.push({kind,metric});
+    }
+    return plan;
+  }
+  const metric = options.chart === 'donut' ? 'views'
+    : options.metrics.find(key => analysis.series.some(point => point[key] != null)) ?? options.metrics[0];
+  return [{kind:options.chart,metric}];
+}
+
+function chart(doc:Doc, analysis:Analysis, options:ReportOptions, selection:ReportChart, t:Translate, formats:NumberFormats, x:number,y:number,width:number) {
   const monthly = periodDays(options.start,options.end) > 62;
-  const selectedMetric = options.metrics.find(metric => monthly
-    ? analysis.summary[metric].limitation !== 'mixedCurrency'
-      && analysis.months.some(month => month.metrics[metric].complete && month.metrics[metric].value != null)
-    : analysis.series.some(point => point[metric] != null)) ?? options.metrics[0];
-  const metric = options.chart === 'donut' ? 'views' : selectedMetric;
-  const caption = options.chart === 'donut' ? t('Aufrufe je Plattform','Views by platform') : metricLabel(metric,options.language)
-    + (monthly && metrics[metric][2] === 'flow' ? t('  /  Tagesdurchschnitt je Monat','  /  Daily average by month') : '');
-  text(doc,t('Entwicklung','Performance'),x,y,width,{size:17,bold:true,height:23});
-  text(doc,caption,x,y+25,width,{size:9,color:muted});
+  const {kind,metric} = selection;
+  const title = kind === 'donut' ? t('Aufrufe je Plattform','Views by platform') : metricLabel(metric,options.language);
+  const interval = monthly ? metrics[metric][2] === 'flow'
+    ? t('Tagesdurchschnitt je Monat','Daily average by month') : t('Monatswerte','Monthly values') : t('Tageswerte','Daily values');
+  const caption = kind === 'donut' ? t('Anteile im ausgewählten Zeitraum','Shares for the selected period')
+    : (kind === 'bar' ? t('Balkendiagramm','Bar chart') : t('Liniendiagramm','Line chart')) + '  ·  '+interval;
+  text(doc,title,x,y,width,{size:17,bold:true,height:23});
+  text(doc,caption,x,y+25,width-165,{size:9,color:muted});
   const top = y+51;
 
-  if (options.chart === 'donut') {
+  if (kind === 'donut') {
     const available = analysis.byPlatform.filter(item => item.complete && item.value !== null);
     const total = available.reduce((sum,item) => sum + item.value!,0);
     if (!total || available.length !== analysis.byPlatform.length) {
@@ -123,7 +140,7 @@ function chart(doc:Doc, analysis:Analysis, options:ReportOptions, t:Translate, f
   points.forEach(({value},index) => {
     if (value === null) { previous = undefined; return; }
     const px = position(index), h = value/peak*height;
-    if (options.chart === 'bar') {
+    if (kind === 'bar') {
       const bar = Math.min(step*0.68,42);
       doc.rect(px-bar/2,top+height-h,bar,Math.max(h,0.7)).fill(options.color);
     } else {
@@ -176,7 +193,7 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
   const compact = options.layout === 'compact', headerHeight = compact ? 177 : 190;
   doc.rect(0,0,doc.page.width,headerHeight).fill(ink);
   doc.rect(0,0,doc.page.width,6).fill(options.color);
-  text(doc,'SOCIAL MEDIA REPORT',x,25,400,{size:10,bold:true,color:'#b5c5df'});
+  text(doc,t('SOCIAL-MEDIA-BERICHT','SOCIAL MEDIA REPORT'),x,25,400,{size:10,bold:true,color:'#b5c5df'});
   text(doc,options.title,x,46,customer?.logo ? width-85 : width,{size:28,bold:true,color:'#ffffff',height:69});
   if (customer?.logo) {
     doc.roundedRect(doc.page.width-103,24,61,51,8).fill('#ffffff');
@@ -217,11 +234,21 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
     text(doc,[average,coverage].filter(Boolean).join('  ·  '),left+12,top+56,cardWidth-24,{size:8,color:muted});
   });
   const chartY = cardsY + Math.ceil(cards.length/2)*(cardHeight+spacing)+12;
-  chart(doc,analysis,options,t,formats,x,chartY,width);
-  text(doc,t('Lücken bleiben im Diagramm leer. Plattformen können Metriken unterschiedlich zählen.',
-    'Chart gaps are left blank. Platforms may count metrics differently.'),x,752,width,{size:8,color:muted});
+  const [firstChart,...moreCharts] = selectedCharts(analysis,options);
+  if (firstChart) {
+    chart(doc,analysis,options,firstChart,t,formats,x,chartY,width);
+    text(doc,t('Lücken bleiben im Diagramm leer. Plattformen können Metriken unterschiedlich zählen.',
+      'Chart gaps are left blank. Platforms may count metrics differently.'),x,752,width,{size:8,color:muted});
+  }
   reportFooter(doc,1,generated,t);
 
+  let page = 2;
+  for (let start=0; start<moreCharts.length; start+=3) {
+    doc.addPage();
+    doc.rect(0,0,doc.page.width,6).fill(options.color);
+    moreCharts.slice(start,start+3).forEach((item,index) => chart(doc,analysis,options,item,t,formats,x,42+index*236,width));
+    reportFooter(doc,page++,generated,t);
+  }
   const entries = options.metrics;
   const perPage = compact ? 10 : 9;
   for (let start=0; start<entries.length; start+=perPage) {
@@ -262,15 +289,70 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
         : stat.limitation === 'nonAdditive' ? t('Keine Gesamtsumme','No combined total') : '';
       if (gaps || limitation) text(doc,[gaps,limitation].filter(Boolean).join('  ·  '),columns[1],top+49,353,{size:7,color:muted});
     });
-    reportFooter(doc,2+Math.floor(start/perPage),generated,t);
+    reportFooter(doc,page++,generated,t);
+  }
+  if (options.customerGroup) {
+    for (const customer of groupCustomers(db,options.customerGroup)) {
+      const individual = analyze(db,{...options,customerGroup:undefined,customerId:customer.id});
+      doc.addPage();
+      doc.rect(0,0,doc.page.width,6).fill(options.color);
+      text(doc,t('Kundenauswertung','Customer breakdown')+'  /  '+customer.name,x,40,width,
+        {size:22,bold:true,height:56});
+      text(doc,options.start+'  –  '+options.end,x,101,width,{color:muted});
+      options.metrics.forEach((metric,index) => {
+        const stat = individual.summary[metric], y = 132+index*46;
+        if (index%2 === 0) doc.rect(x,y,width,45).fill(pale);
+        text(doc,metricLabel(metric,options.language),x+10,y+9,230,{size:11,bold:true});
+        text(doc,metricValue(stat.value,metric,stat.currency,number),x+245,y+9,132,{size:11,bold:true});
+        text(doc,t('Abdeckung','Coverage')+' '+stat.coverage.observed+'/'+stat.coverage.expected,
+          x+383,y+9,126,{size:9,color:muted});
+        if (stat.daily?.value != null) text(doc,'Ø '+metricValue(stat.daily.value,metric,stat.currency,number)
+          +t(' / Tag',' / day'),x+245,y+25,132,{size:9,color:muted});
+      });
+      reportFooter(doc,page++,generated,t);
+    }
   }
   doc.end();
   return buffer;
 }
 
+export function groupCustomers(db:DatabaseSync, group:string) {
+  return db.prepare(`SELECT id,name FROM customers WHERE workspace='local' AND "group"=? ORDER BY name,id`)
+    .all(group) as Array<{id:string;name:string}>;
+}
+
+function recipientsInScope(db:DatabaseSync, options:ReportOptions) {
+  if (options.customerGroup) return groupCustomers(db,options.customerGroup).map(customer => customer.id);
+  if (options.customerId) return [options.customerId];
+  return options.accountId ? accountList(db,options).map(account => account.customerId) : [];
+}
+
+function insertReport(db:DatabaseSync, options:ReportOptions, pdf:Buffer, delivery:string, reportId:string, customerIds:string[]) {
+  db.prepare(`INSERT INTO reports (id,workspace,title,start,end,created,delivery,pdf,customerIds)
+    VALUES (?,'local',?,?,?,?,?,?,?)`).run(reportId,options.title,options.start,options.end,new Date().toISOString(),
+    delivery,pdf,JSON.stringify(customerIds));
+}
+
 export async function archiveReport(db: DatabaseSync, options: ReportOptions, delivery = 'archived', reportId: string = randomUUID()) {
   const existing = db.prepare("SELECT id FROM reports WHERE workspace='local' AND id=?").get(reportId);
-  if (!existing) db.prepare("INSERT INTO reports VALUES (?,'local',?,?,?,?,?,?)")
-    .run(reportId, options.title, options.start, options.end, new Date().toISOString(), delivery, await makePdf(db, options));
+  if (!existing) {
+    const customerIds = recipientsInScope(db,options);
+    const pdf = await makePdf(db,options);
+    insertReport(db,options,pdf,delivery,reportId,customerIds);
+  }
   return reportId;
+}
+
+export async function archiveSeparateReports(db:DatabaseSync, options:ReportOptions, customers:Array<{id:string;name:string}>) {
+  const files: Array<{id:string;options:ReportOptions;pdf:Buffer;customerId:string}> = [];
+  for (const customer of customers) {
+    const suffix = ' – '+customer.name;
+    const individual = {...options,customerGroup:undefined,customerId:customer.id,
+      title:options.title.slice(0,Math.max(1,120-suffix.length))+suffix.slice(0,119)};
+    files.push({id:randomUUID(),options:individual,pdf:await makePdf(db,individual),customerId:customer.id});
+  }
+  transaction(db,() => {
+    for (const file of files) insertReport(db,file.options,file.pdf,'archived',file.id,[file.customerId]);
+  });
+  return files.map(file => file.id);
 }

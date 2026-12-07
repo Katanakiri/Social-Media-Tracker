@@ -1,33 +1,61 @@
 import { useEffect, useState } from 'react';
 import { Archive, ArrowDownToLine, Bell, Eye, FileText, Mail, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
-import { metricLabel, metrics, platforms, catchupModes, type Customer, type Language, type Metric, type Query, type Report, type ReportOptions, type ReportTemplate } from '../shared/model.ts';
+import { metricLabel, metrics, platforms, catchupModes, reportTitle, type Customer, type Language, type Metric, type Query, type Report, type ReportTemplate } from '../shared/model.ts';
 import { type Rule } from '../server/automation.ts';
 import type { Operate, State } from './accounts.tsx';
 import { api, Dialog, field, form, useResource, type Translate } from './ui.tsx';
 import { ComparisonFields, PeriodFields, comparisonFields } from './periods.tsx';
 
 interface Common { state:State; lang:Language;t:Translate;operate:Operate;version:number;query:Query }
-const reportDefaults:Metric[] = ['views','clicks','likes','subscribersGained','impressions'];
+type MetricMode = 'numbers' | 'area' | 'bar';
+const reportDefaults:Partial<Record<Metric,MetricMode>> = {
+  views:'area', clicks:'numbers', likes:'numbers', subscribersGained:'numbers', impressions:'numbers',
+};
+const metricKeys = Object.keys(metrics) as Metric[];
+const scopeValue = (query:Query) => query.customerGroup ? 'group:'+query.customerGroup : query.customerId ?? '';
 
 export function ReportsPage({state,lang,t,operate,version,query}:Common) {
   const {data:archive} = useResource<Report[]>('/reports',version);
   const {data:templates} = useResource<ReportTemplate[]>('/templates',version);
   const [chosen,setChosen] = useState<ReportTemplate>();
-  const [selected,setSelected] = useState<Metric[]>(reportDefaults);
+  const [display,setDisplay] = useState(reportDefaults);
+  const [overview,setOverview] = useState(true);
+  const [selection,setSelection] = useState(scopeValue(query));
+  const [preferredLanguage,setPreferredLanguage] = useState<Language>();
+  const [customTitle,setCustomTitle] = useState<string>();
   const [preview,setPreview] = useState<string>();
+  const [sending,setSending] = useState<Report>();
   const [busy,setBusy] = useState(false);
   useEffect(() => () => { if (preview?.startsWith('blob:')) URL.revokeObjectURL(preview); },[preview]);
+
   const initial = chosen ?? query;
-  const missingScope = (template:ReportTemplate) => [template.customerId,template.compareCustomerId].some(id =>
-    id && !state.customers.some(customer => customer.id === id)) || [template.accountId,template.compareAccountId].some(id =>
-    id && !state.accounts.some(account => account.id === id));
+  const language = preferredLanguage ?? lang;
+  const group = selection.startsWith('group:') ? selection.slice(6) : undefined;
+  const groups = [...new Set(state.customers.map(customer => customer.group).filter(Boolean))].sort();
+  const selected = metricKeys.filter(metric => display[metric] !== undefined);
   const compareExpanded = !!(initial.comparePlatform || initial.compareAccountId || initial.compareCustomerId);
+  const contacts = (report:Report) => state.customers.filter(customer => customer.email && report.customerIds?.includes(customer.id));
+  const missingScope = (template:ReportTemplate) => !!template.customerGroup && !groups.includes(template.customerGroup)
+    || [template.customerId,template.compareCustomerId].some(id => id && !state.customers.some(customer => customer.id === id))
+    || [template.accountId,template.compareAccountId].some(id => id && !state.accounts.some(account => account.id === id));
+
+  function loadTemplate(template?:ReportTemplate) {
+    setChosen(template);
+    setSelection(scopeValue(template ?? query));
+    setPreferredLanguage(template?.language);
+    const title = template?.title;
+    setCustomTitle(title && !['Social-Media-Bericht','Social media report','Social Media Report'].includes(title) ? title : undefined);
+    setOverview(template ? template.overviewChart ?? template.chart === 'donut' : true);
+    if (!template) setDisplay(reportDefaults);
+    else setDisplay(Object.fromEntries(template.metrics.map((metric,index) => [metric,
+      template.metricCharts?.[metric] ?? (template.metricCharts || index !== 0 || template.chart === 'donut' ? 'numbers' : template.chart)])));
+  }
+
   return <div className="workspace-grid">
     <section className="panel section-panel full"><div className="panel-title"><div><h2>{t('Bericht erstellen','Create a report')}</h2>
       <p>{t('Kennzahlen, Zeitraum und Layout für deinen PDF-Bericht','Choose metrics, a date range, and your PDF layout')}</p></div><FileText size={22}/></div>
       {(templates?.length ?? 0) > 0 && <label className="template-picker">{t('Vorlage laden','Load template')}<select value={chosen?.id ?? ''} onChange={event => {
-        const template = templates?.find(template => template.id === event.target.value);
-        setChosen(template); setSelected(template?.metrics ?? reportDefaults);
+        loadTemplate(templates?.find(template => template.id === event.target.value));
       }}><option value="">{t('Neue Konfiguration','New configuration')}</option>{templates?.map(template => {
         const missing = missingScope(template);
         return <option value={template.id} key={template.id} disabled={missing}>{template.title}{missing
@@ -36,35 +64,48 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
       <form className="form-grid report-form" key={chosen?.id ?? JSON.stringify(query)} onSubmit={async event => {
         const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
         const data = form(event);
-        const options = {title:field(data,'title'),start:field(data,'start'),end:field(data,'end'),customerId:field(data,'customer') || undefined,
-          platform:field(data,'platform') || undefined,accountId:field(data,'account') || undefined,
-          ...comparisonFields(data),
+        const accountId = field(data,'account') || undefined;
+        const options = {title:customTitle?.trim() || undefined,start:field(data,'start'),end:field(data,'end'),
+          customerId:group ? undefined : selection || undefined,customerGroup:group,
+          platform:field(data,'platform') || undefined,accountId,...comparisonFields(data),
           compareCustomerId:field(data,'compareCustomerId') || undefined,comparePlatform:field(data,'comparePlatform') || undefined,
-          compareAccountId:field(data,'compareAccountId') || undefined,metrics:selected,chart:field(data,'chart'),
-          color:field(data,'color'),language:field(data,'language'),layout:field(data,'layout')} as ReportOptions;
+          compareAccountId:field(data,'compareAccountId') || undefined,metrics:selected,overviewChart:overview,
+          metricCharts:Object.fromEntries(selected.flatMap(metric => display[metric] === 'numbers' ? [] : [[metric,display[metric]]])),
+          color:field(data,'color'),language,layout:field(data,'layout')};
         setBusy(true);
         if (action === 'preview') await operate(async () => {
           const result = await fetch('/api/reports/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(options)});
           if (!result.ok) throw new Error((await result.json()).error ?? 'Preview failed');
           setPreview(URL.createObjectURL(await result.blob()));
         });
-        else await operate(() => api(action === 'template' ? '/templates' : '/reports','POST',options),
-          action === 'template' ? t('Vorlage gespeichert','Template saved') : t('Bericht archiviert','Report archived'));
+        else if (action === 'send') await operate(async () => {
+          const {id} = await api<{id:string}>('/reports','POST',options);
+          const reports = await api<Report[]>('/reports');
+          const report = reports.find(item => item.id === id);
+          if (report) setSending(report);
+        },t('Bericht archiviert','Report archived'));
+        else await operate(() => api(action === 'template' ? '/templates' : action === 'separate' ? '/reports/separate' : '/reports','POST',options),
+          action === 'template' ? t('Vorlage gespeichert','Template saved') : action === 'separate' ? t('Einzelberichte archiviert','Individual reports archived') : t('Bericht archiviert','Report archived'));
         setBusy(false);
       }}>
-        <label>{t('Titel','Title')}<input name="title" defaultValue={chosen?.title ?? t('Social-Media-Bericht','Social media report')} required maxLength={120}/></label>
-        <label>{t('Kunde','Customer')}<select name="customer" defaultValue={initial.customerId ?? ''}>
-          <option value="">{t('Alle Kunden','All customers')}</option>{state.customers.map(customer => <option value={customer.id} key={customer.id}>{customer.name}</option>)}</select></label>
+        <label>{t('Titel','Title')}<input name="title" value={customTitle ?? reportTitle(language)} onChange={event => {
+          setCustomTitle(event.target.value);
+        }} placeholder={reportTitle(language)} maxLength={120}/></label>
+        <label>{t('Kunde oder Kundengruppe','Customer or group')}<select name="customer" value={selection} onChange={event => setSelection(event.target.value)}>
+          <option value="">{t('Alle Kunden','All customers')}</option>
+          <optgroup label={t('Einzelkunden','Individual customers')}>{state.customers.map(customer => <option value={customer.id} key={customer.id}>{customer.name}</option>)}</optgroup>
+          {groups.length > 0 && <optgroup label={t('Kundengruppen','Customer groups')}>{groups.map(name => <option key={name} value={'group:'+name}>{name}</option>)}</optgroup>}
+        </select></label>
         <label>{t('Plattform','Platform')}<select name="platform" defaultValue={initial.platform ?? ''}><option value="">{t('Alle Plattformen','All platforms')}</option>
           {platforms.map(platform => <option key={platform}>{platform}</option>)}</select></label>
-        <label>Account<select name="account" defaultValue={initial.accountId ?? ''}><option value="">{t('Alle Accounts','All accounts')}</option>
-          {state.accounts.map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
+        <label>Account<select key={selection} name="account" disabled={!!group} defaultValue={selection === scopeValue(initial) ? initial.accountId ?? '' : ''}>
+          <option value="">{t('Alle Accounts','All accounts')}</option>
+          {state.accounts.filter(account => !selection || account.customerId === selection).map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
         <PeriodFields initial={initial} t={t}/>
         <ComparisonFields initial={initial} t={t}/>
-        <label>{t('Diagramm','Chart')}<select name="chart" defaultValue={chosen?.chart ?? 'area'}><option value="area">{t('Linie','Line')}</option>
-          <option value="bar">{t('Balken','Bars')}</option><option value="donut">{t('Ring (Aufrufe je Plattform)','Donut (views by platform)')}</option></select></label>
         <label>Layout<select name="layout" defaultValue={chosen?.layout ?? 'standard'}><option value="standard">Standard</option><option value="compact">{t('Kompakt','Compact')}</option></select></label>
-        <label>{t('Sprache','Language')}<select name="language" defaultValue={chosen?.language ?? lang}><option value="de">Deutsch</option><option value="en">English</option></select></label>
+        <label>{t('Sprache','Language')}<select name="language" value={language} onChange={event => setPreferredLanguage(event.target.value as Language)}>
+          <option value="de">Deutsch</option><option value="en">English</option></select></label>
         <label>{t('Akzentfarbe','Accent color')}<input name="color" type="color" defaultValue={chosen?.color ?? '#7657e8'}/></label>
         <details className="audit wide" open={compareExpanded || undefined}>
           <summary>{t('Anderen Kunden oder Account vergleichen','Compare a different customer or account')}</summary>
@@ -80,32 +121,99 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
               {state.accounts.map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
           </div>
         </details>
-        <div className="choice-grid wide">{(Object.keys(metrics) as Metric[]).map(key => <label className="choice" key={key}><input type="checkbox" checked={selected.includes(key)}
-          onChange={event => setSelected(event.target.checked ? [...selected,key] : selected.filter(item => item !== key))}/>{metricLabel(key,lang)}</label>)}</div>
-        <div className="inline wide"><button className="button secondary" value="preview" disabled={busy || !selected.length}><Eye size={16}/>{t('Vorschau','Preview')}</button>
+        <fieldset className="wide report-metrics">
+          <legend>{t('Darstellung je Kennzahl','Display for each metric')}</legend>
+          <label className="choice"><input type="checkbox" checked={overview} onChange={event => setOverview(event.target.checked)}/>
+            {t('Übersichtsdiagramm: Aufrufe je Plattform','Overview chart: views by platform')}</label>
+          <div className="report-metric-grid">{metricKeys.map(metric => <label key={metric}>{metricLabel(metric,lang)}
+            <select aria-label={metricLabel(metric,lang)} value={display[metric] ?? ''} onChange={event => {
+              const mode = event.target.value as MetricMode | '';
+              setDisplay(previous => ({...previous,[metric]:mode || undefined}));
+            }}>
+              <option value="">{t('Ausblenden','Hide')}</option>
+              <option value="numbers">{t('Nur Zahlen','Numbers only')}</option>
+              <option value="area">{t('Zahlen + Linie','Numbers + line')}</option>
+              <option value="bar">{t('Zahlen + Balken','Numbers + bars')}</option>
+            </select></label>)}</div>
+        </fieldset>
+        {group && <p className="hint wide">{t('Der Gruppenbericht enthält eine Gesamtübersicht und die Zahlen je Kunde. „Einzel-PDFs erstellen“ legt je Kunde einen eigenen Bericht im Archiv ab.',
+          'A group report includes an overview and figures for each customer. Create individual PDFs to archive one report per customer.')}</p>}
+        <div className="inline wide">
+          <button className="button secondary" value="preview" disabled={busy || !selected.length}><Eye size={16}/>{t('Vorschau','Preview')}</button>
           <button className="button secondary" value="template" disabled={busy || !selected.length}><Save size={16}/>{t('Vorlage speichern','Save template')}</button>
-          <button className="button primary" value="archive" disabled={busy || !selected.length}><Archive size={16}/>{t('PDF erstellen','Create PDF')}</button></div>
+          {group && <button className="button secondary" value="separate" disabled={busy || !selected.length}>{t('Einzel-PDFs erstellen','Create individual PDFs')}</button>}
+          {selection && state.smtp && <button className="button secondary" value="send" disabled={busy || !selected.length}><Mail size={16}/>{t('Erstellen und Versand öffnen','Create and open delivery')}</button>}
+          <button className="button primary" value="archive" disabled={busy || !selected.length}><Archive size={16}/>{t('PDF erstellen','Create PDF')}</button>
+        </div>
       </form>
     </section>
     <section className="panel section-panel full"><div className="panel-title"><div><h2>{t('Berichtsarchiv','Report archive')}</h2>
       <p>{t('Gespeicherte PDFs und Versandstatus','Saved PDFs and delivery status')}</p></div><Archive size={21}/></div>
       <div className="table-scroll"><table><thead><tr><th>{t('Bericht','Report')}</th><th>{t('Zeitraum','Range')}</th><th>Status</th><th>PDF</th></tr></thead><tbody>
         {(archive ?? []).map(report => <tr key={report.id}><td><b>{report.title}</b><small>{report.created.slice(0,10)}</small></td>
-          <td>{report.start} – {report.end}</td><td><span className="badge">{report.delivery}</span></td><td><div className="inline">
+          <td>{report.start} – {report.end}</td><td><span className="badge">{deliveryLabel(report.delivery,t)}</span></td><td><div className="inline">
             <button type="button" className="icon-btn" title={t('Vorschau','Preview')} onClick={() => setPreview('/api/reports/'+report.id+'/pdf')}><Eye size={17}/></button>
             <a className="icon-btn" title={t('PDF herunterladen','Download PDF')} href={'/api/reports/'+report.id+'/pdf'} download><ArrowDownToLine size={17}/></a>
-            {report.delivery === 'review' && <button className="button secondary small-btn" onClick={() => void operate(() => api('/reports/'+report.id+'/approve','POST',{}),t('Versand verarbeitet','Delivery processed'))}>{t('Versand freigeben','Approve delivery')}</button>}</div></td></tr>)}
+            {report.delivery === 'review' && <button className="button secondary small-btn" onClick={() => void operate(() => api('/reports/'+report.id+'/approve','POST',{}),t('Versand verarbeitet','Delivery processed'))}>{t('Zeitplan-Versand freigeben','Approve scheduled delivery')}</button>}
+            {!['review','queued'].includes(report.delivery) && !!report.customerIds?.length &&
+              <button className="button secondary small-btn" onClick={() => setSending(report)}><Mail size={15}/>{t('Per E-Mail senden','Send by email')}</button>}
+          </div></td></tr>)}
         {!archive?.length && <tr><td className="table-empty" colSpan={4}>{t('Noch keine archivierten Berichte','No archived reports yet')}</td></tr>}
       </tbody></table></div>
     </section>
     {preview && <Dialog title={t('PDF-Vorschau','PDF preview')} onClose={() => setPreview(undefined)}><iframe className="pdf-preview" title="PDF" src={preview+'#navpanes=0&view=FitH'}/>
       <a className="button secondary" href={preview} download="report.pdf"><ArrowDownToLine size={16}/>{t('Herunterladen','Download')}</a></Dialog>}
+    {sending && <SendReportDialog report={sending} customers={contacts(sending)} smtp={state.smtp} t={t}
+      operate={operate} close={() => setSending(undefined)}/>}
   </div>;
+}
+
+function deliveryLabel(status:string,t:Translate) {
+  return {archived:t('Archiviert','Archived'),queued:t('In Warteschlange','Queued'),review:t('Freigabe erforderlich','Approval required'),
+    sent:t('Gesendet','Sent'),uncertain:t('Versand unbestätigt','Delivery unconfirmed')}[status] ?? status;
+}
+
+function SendReportDialog({report,customers,smtp,t,operate,close}:{report:Report;customers:Customer[];smtp:boolean;
+    t:Translate;operate:Operate;close:()=>void}) {
+  const [customerId,setCustomerId] = useState(customers.length === 1 ? customers[0].id : '');
+  const [busy,setBusy] = useState(false);
+  const [result,setResult] = useState('');
+  const recipient = customers.find(customer => customer.id === customerId);
+  return <Dialog title={t('Bericht per E-Mail senden','Email report')} onClose={() => {if (!busy) close();}}>
+    <p><strong>{report.title}</strong></p>
+    {!smtp && <p><a className="text-btn" href="#automations">{t('E-Mail-Versand einrichten','Set up email delivery')}</a></p>}
+    {!customers.length && <p>{t('Hinterlege zuerst eine E-Mail-Adresse beim Kundenprofil.','Add an email address to the customer profile first.')}</p>}
+    {!!customers.length && <form className="form-grid" onSubmit={async event => {
+      event.preventDefault();
+      if (!recipient || busy || result) return;
+      setBusy(true);
+      await operate(async () => {
+        const response = await api<{delivery:string;alreadySent:boolean}>('/reports/'+report.id+'/send','POST',
+          {customerId:recipient.id,email:recipient.email});
+        setResult(response.alreadySent ? t('Dieses PDF wurde bereits an diese Adresse gesendet.','This PDF was already sent to this address.')
+          : deliveryLabel(response.delivery,t));
+      });
+      setBusy(false);
+    }}>
+      <label className="wide">{t('Empfänger','Recipient')}<select value={customerId} disabled={busy || !!result} onChange={event => setCustomerId(event.target.value)} required>
+        <option value="">{t('Kunde wählen','Choose customer')}</option>{customers.map(customer =>
+          <option value={customer.id} key={customer.id}>{customer.name} · {customer.email}</option>)}</select></label>
+      <p className="hint wide">{t('Die gewählte Adresse erhält das vollständige PDF einschließlich aller enthaltenen Kunden und Vergleiche.',
+        'The selected address receives the complete PDF, including any customers and comparisons shown in it.')}</p>
+      {result ? <p className="wide" role="status">{result}</p>
+        : <button className="button primary wide" disabled={!smtp || !recipient || busy}><Mail size={16}/>
+          {busy ? t('Wird gesendet …','Sending…') : t('PDF jetzt senden','Send PDF now')}</button>}
+    </form>}
+  </Dialog>;
 }
 
 function modeLabel(mode:string,t:Translate) {
   return {archive:t('Nur archivieren','Archive only'),latest:t('Jüngsten versenden','Send latest'),all:t('Alle versenden','Send all'),
     review:t('Manuelle Freigabe','Manual approval'),skip:t('Überspringen','Skip')}[mode] ?? mode;
+}
+
+function taskLabel(kind:Rule['kind'],t:Translate) {
+  return {reports:t('Berichte','Reports'),sync:t('Datensynchronisation','Data sync'),backup:'Backup'}[kind];
 }
 
 function scheduleTime(due:string, zone:string, lang:Language) {
@@ -138,14 +246,18 @@ export function OperationsPage({state,lang,t,operate,version}:Common) {
   return <div className="workspace-grid">
     <section className="panel section-panel full"><div className="panel-title"><div><h2>{t('Zeitpläne','Schedules')}</h2>
       <p>{t('Berichte, Abrufe und Backups in der gewählten Zeitzone','Reports, syncs, and backups in the selected time zone')}</p></div><div className="inline">
-        <button className="button secondary" onClick={() => setSmtp(true)}><Mail size={16}/>SMTP {state.smtp ? '✓' : ''}</button>
+        <button className="button secondary" onClick={() => setSmtp(true)}><Mail size={16}/>{t('E-Mail einrichten','Set up email')} {state.smtp ? '✓' : ''}</button>
         <button className="button secondary" onClick={() => void operate(() => api('/scheduler','PUT',{paused:!state.schedulerPaused}))}>{state.schedulerPaused ? t('Fortsetzen','Resume') : t('Pausieren','Pause')}</button>
         <button className="button primary" onClick={() => edit()}><Plus size={16}/>{t('Zeitplan','Schedule')}</button></div></div>
-      <div className="table-scroll"><table><thead><tr><th>{t('Aufgabe','Task')}</th><th>{t('Geltungsbereich','Scope')}</th><th>{t('Nachholmodus','Catch-up mode')}</th><th>{t('Nächster Lauf','Next run')}</th><th>Status</th></tr></thead>
-        <tbody>{(automation?.rules ?? []).map(rule => <tr key={rule.id}><td><button className="text-btn" onClick={() => edit(rule)}>{rule.kind}</button></td>
-          <td>{scopeLabel(rule)}</td><td>{modeLabel(rule.mode,t)}</td><td>{scheduleTime(rule.next,rule.timeZone ?? 'UTC',lang)}<small>{rule.timeZone ?? 'UTC'}</small></td>
+      <div className="table-scroll"><table><thead><tr><th>{t('Aufgabe','Task')}</th><th>{t('Geltungsbereich','Scope')}</th><th>{t('Versand','Delivery')}</th><th>{t('Nachholmodus','Catch-up mode')}</th><th>{t('Nächster Lauf','Next run')}</th><th>Status</th></tr></thead>
+        <tbody>{(automation?.rules ?? []).map(rule => <tr key={rule.id}><td><button className="text-btn" onClick={() => edit(rule)}>{taskLabel(rule.kind,t)}</button></td>
+          <td>{scopeLabel(rule)}</td><td>{rule.kind === 'reports' ? rule.useCustomerEmail || rule.recipients.length
+            ? <>{rule.useCustomerEmail && <small>{t('Kunden-E-Mail','Customer email')}</small>}
+              {!!rule.recipients.length && <small>{rule.recipients.length} {t('feste Empfänger','fixed recipients')}</small>}</>
+            : t('Nur Archiv','Archive only') : '—'}</td>
+          <td>{modeLabel(rule.mode,t)}</td><td>{scheduleTime(rule.next,rule.timeZone ?? 'UTC',lang)}<small>{rule.timeZone ?? 'UTC'}</small></td>
           <td>{rule.enabled ? t('Aktiv','Active') : t('Pausiert','Paused')}</td></tr>)}
-          {!automation?.rules.length && <tr><td colSpan={5} className="table-empty">{t('Noch keine Zeitpläne','No schedules yet')}</td></tr>}</tbody></table></div>
+          {!automation?.rules.length && <tr><td colSpan={6} className="table-empty">{t('Noch keine Zeitpläne','No schedules yet')}</td></tr>}</tbody></table></div>
       {!!automation?.rules.length && <details className="audit"><summary>{t('Wirksame Zeitpläne pro Kunde','Effective customer schedules')}</summary><div className="table-scroll">
         <table><thead><tr><th>{t('Kunde','Customer')}</th><th>{t('Berichte','Reports')}</th><th>{t('Abruf','Sync')}</th><th>Backup</th></tr></thead><tbody>
           {state.customers.filter(customer => !customer.demo).map(customer => <tr key={customer.id}><td>{customer.name}</td>
@@ -171,7 +283,7 @@ export function OperationsPage({state,lang,t,operate,version}:Common) {
         const data = form(event);
         if (await operate(() => api('/automations','PUT',{kind,scope,target:field(data,'target'),enabled:data.has('enabled'),
           hour:Number(field(data,'hour')),every:Number(field(data,'every')),timeZone:field(data,'timeZone'),
-          mode:field(data,'mode'),templateId:field(data,'template') || undefined,
+          mode:field(data,'mode'),templateId:field(data,'template') || undefined,useCustomerEmail:data.has('useCustomerEmail'),
           recipients:field(data,'recipients').split(/[;,\n]/).map(value => value.trim()).filter(Boolean)}),t('Zeitplan gespeichert','Schedule saved'))) setEditing(undefined);
       }}>
         <label>{t('Aufgabe','Task')}<select value={kind} onChange={event => setKind(event.target.value)}><option value="reports">{t('Berichte','Reports')}</option><option value="sync">{t('Datensynchronisation','Data sync')}</option><option value="backup">Backup</option></select></label>
@@ -187,7 +299,12 @@ export function OperationsPage({state,lang,t,operate,version}:Common) {
           {(kind === 'reports' ? catchupModes : ['archive','skip']).map(mode => <option key={mode} value={mode}>{kind !== 'reports' && mode === 'archive' ? t('Nachholen','Catch up') : modeLabel(mode,t)}</option>)}</select></label>
         {kind === 'reports' && <><label className="wide">{t('Berichtsvorlage','Report template')}<select name="template" required defaultValue={editing.templateId}><option value="">—</option>
           {(templates ?? []).map(item => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label>
-          <label className="wide">{t('Empfänger (durch Komma getrennt)','Recipients (comma separated)')}<input name="recipients" defaultValue={editing.recipients?.join(', ')}/></label></>}
+          <label className="choice wide"><input name="useCustomerEmail" type="checkbox" defaultChecked={editing.useCustomerEmail}/>
+            {t('An die hinterlegte Kunden-E-Mail senden','Send to the saved customer email')}</label>
+          <label className="wide">{t('Feste Empfänger (optional, durch Komma getrennt)','Fixed recipients (optional, comma separated)')}
+            <input name="recipients" defaultValue={editing.recipients?.join(', ')}/></label>
+          <p className="hint wide">{t('Ohne Empfänger wird nur archiviert. Ein Gruppenzeitplan erzeugt je Kunde ein separates PDF.',
+            'With no recipients, reports are archived only. A group schedule creates a separate PDF for each customer.')}</p></>}
         <label className="choice wide"><input name="enabled" type="checkbox" defaultChecked={editing.enabled ?? true}/>{t('Zeitplan aktiv','Schedule active')}</label>
         <button className="button primary wide">{t('Zeitplan speichern','Save schedule')}</button>
       </form></Dialog>}
@@ -199,7 +316,10 @@ export function OperationsPage({state,lang,t,operate,version}:Common) {
       <label className="wide">{t('Absender','Sender')}<input name="from" type="email" required/></label><label>{t('Benutzer','User')}<input name="user"/></label>
       <label>{t('Passwort','Password')}<input name="password" type="password" autoComplete="new-password"/></label>
       <label className="choice wide"><input name="secure" type="checkbox"/>{t('Direktes TLS (Port 465)','Implicit TLS (port 465)')}</label>
-      <button className="button primary wide">{t('Speichern','Save')}</button></form></Dialog>}
+      <button className="button primary">{t('Speichern','Save')}</button>
+      {state.smtp && <button className="button secondary" type="button" onClick={() => void operate(
+        () => api('/smtp/verify','POST',{}),t('SMTP-Verbindung erfolgreich geprüft','SMTP connection verified'))}>{t('Gespeicherten Zugang testen','Test saved settings')}</button>}
+      </form></Dialog>}
     {goal && <Dialog title={t('KPI-Ziel hinzufügen','Add KPI goal')} onClose={() => setGoal(false)}><form className="form-grid" onSubmit={async event => {
       const data = form(event);
       if (await operate(() => api('/goals','POST',{customerId:field(data,'customer'),metric:field(data,'metric'),mode:field(data,'mode'),target:Number(field(data,'target'))}),

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { dayOffset, today, type Observation } from '../shared/model.ts';
 
 const workspace = 'local';
+export const databaseVersion = 2;
 const migration = `
   CREATE TABLE workspaces(id TEXT PRIMARY KEY, actor TEXT NOT NULL);
   INSERT INTO workspaces VALUES ('local','operator');
@@ -66,12 +67,18 @@ export function openStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-  if (version > 1) {
+  if (version > databaseVersion) {
     db.close();
     throw new Error('Unsupported database version');
   }
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000');
-  if (version === 0) transaction(db, () => db.exec(migration));
+  if (version < databaseVersion) transaction(db, () => {
+    if (version === 0) db.exec(migration);
+    db.exec(`ALTER TABLE customers ADD COLUMN email TEXT NOT NULL DEFAULT '';
+      ALTER TABLE reports ADD COLUMN customerIds TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE accounts ADD COLUMN connectionLabel TEXT;
+      PRAGMA user_version=2;`);
+  });
   return db;
 }
 
@@ -118,7 +125,9 @@ export function seedDemo(db: DatabaseSync) {
         const customer = clients.get(item.client) ?? randomUUID();
         if (!clients.has(item.client)) {
           clients.set(item.client, customer);
-          db.prepare('INSERT INTO customers VALUES (?,?,?,?,?,?,1)').run(customer, workspace, item.client, 'Demo', null, item.color);
+        const group = item.client === 'Studio Nord' || item.client === 'Urban Collective' ? 'Studio-Verbund' : '';
+        db.prepare('INSERT INTO customers (id,workspace,name,"group",logo,color,demo) VALUES (?,?,?,?,?,?,1)')
+          .run(customer, workspace, item.client, group, null, item.color);
         }
         account = randomUUID();
         db.prepare('INSERT INTO accounts (id,customerId,platform,handle,demo) VALUES (?,?,?,?,1)')

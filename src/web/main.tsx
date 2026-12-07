@@ -135,7 +135,9 @@ function App() {
         <footer><span><CircleHelp size={13}/> {t('Lokale Analyse und Speicherung','Local analytics and storage')}</span><span>Social Tracker</span></footer>
       </main>
     </div>
-    {add && <Dialog title={t('Neuer Kunde','New customer')} onClose={() => setAdd(false)}><CustomerForm t={t} operate={operate} close={() => {setAdd(false);nav('customers');}}/></Dialog>}
+    {add && <Dialog title={t('Neuer Kunde','New customer')} onClose={() => setAdd(false)}><CustomerForm
+      groups={[...new Set(state.customers.map(customer => customer.group).filter(Boolean))]}
+      t={t} operate={operate} close={() => {setAdd(false);nav('customers');}}/></Dialog>}
     {toast.text && <div className={'toast '+(toast.error ? 'failed' : '')} role={toast.error ? 'alert' : 'status'}>{toast.text}<button className="icon-btn" title={t('Schließen','Close')} onClick={() => setToast({text:''})}><X size={15}/></button></div>}
   </div>;
 }

@@ -14,6 +14,7 @@ import type { Connectors } from './connectors.ts';
 export interface Rule {
   id: string; kind: 'reports' | 'sync' | 'backup'; scope: 'global' | 'group' | 'customer'; target: string;
   enabled: boolean; hour: number; every: number; mode: Catchup; templateId?: string; recipients: string[];
+  useCustomerEmail?: boolean;
   timeZone?: string;
   next: string; activated: string;
 }
@@ -27,7 +28,7 @@ export function ruleList(db: DatabaseSync) {
 function reportWindow(template: ReportOptions, customerId: string, due: string, timeZone: string): ReportOptions {
   const duration = Math.round((Date.parse(template.end)-Date.parse(template.start))/86400000);
   const end = dayOffset(scheduledDay(due,timeZone),-1);
-  return {...template,customerId,accountId:undefined,start:dayOffset(end,-duration),end,
+  return {...template,customerId,customerGroup:undefined,accountId:undefined,start:dayOffset(end,-duration),end,
     compareMode:template.compareMode === 'custom' ? undefined : template.compareMode,compareStart:undefined,compareEnd:undefined,
     compareCustomerId:undefined,compareAccountId:undefined,comparePlatform:undefined};
 }
@@ -59,37 +60,53 @@ export class Automation {
 
   isHandlingCustomer(customerId:string) {
     return this.#activeCustomer === customerId || this.#sending.size > 0
-      && this.#db.prepare('SELECT reportId FROM jobs WHERE customerId=? AND reportId IS NOT NULL')
-        .all(customerId).some(job => this.#sending.has(String(job.reportId)));
+      && [...this.#sending].some(reportId => {
+        const report = this.#db.prepare("SELECT customerIds FROM reports WHERE workspace='local' AND id=?").get(reportId);
+        return report && (JSON.parse(String(report.customerIds)) as string[]).includes(customerId);
+      });
   }
 
-  async deliver(reportId: string) {
+  async deliver(reportId: string, recipient?:string) {
     if (this.#sending.has(reportId)) throw new Error('Report delivery already in progress');
     this.#sending.add(reportId);
-    try { await this.#deliver(reportId); }
+    try { await this.#deliver(reportId,recipient); }
     finally { this.#sending.delete(reportId); }
   }
 
-  async #deliver(reportId: string) {
-    const report = this.#db.prepare("SELECT title,pdf FROM reports WHERE workspace='local' AND id=?").get(reportId);
-    if (!report) throw new Error('Report not found');
+  #mailTransport() {
     const config = this.#secrets.get<MailSettings>('smtp');
     if (!config) throw new Error('SMTP is not configured');
-    const recipients = this.#db.prepare("SELECT recipient FROM deliveries WHERE reportId=? AND status='queued'").all(reportId);
-    if (!recipients.length) throw new Error('No queued recipients');
     const transport = nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,
       requireTLS:!config.secure, ...(config.user ? {auth:{user:config.user,pass:config.password}} : {}),
       connectionTimeout:15000,greetingTimeout:15000,socketTimeout:25000});
+    return {transport,from:config.from};
+  }
+
+  async verifyMail() {
+    const {transport} = this.#mailTransport();
+    try { await transport.verify(); }
+    finally { transport.close(); }
+  }
+
+  async #deliver(reportId: string, onlyRecipient?:string) {
+    const report = this.#db.prepare("SELECT title,pdf FROM reports WHERE workspace='local' AND id=?").get(reportId);
+    if (!report) throw new Error('Report not found');
+    const recipients = this.#db.prepare("SELECT recipient FROM deliveries WHERE reportId=? AND status='queued' AND (? IS NULL OR recipient=?)")
+      .all(reportId,onlyRecipient ?? null,onlyRecipient ?? null);
+    if (!recipients.length) throw new Error('No queued recipients');
+    const {transport,from} = this.#mailTransport();
     for (const {recipient} of recipients) {
       this.#db.prepare("UPDATE deliveries SET status='uncertain' WHERE reportId=? AND recipient=? AND status='queued'").run(reportId,recipient);
       try {
-        await transport.sendMail({from:config.from,to:String(recipient),subject:String(report.title),text:String(report.title),
+        const sent = await transport.sendMail({from,to:String(recipient),subject:String(report.title),text:String(report.title),
           attachments:[{filename:'report.pdf',content:Buffer.from(report.pdf as Uint8Array)}]});
+        if (!sent.accepted?.length) throw new Error('Recipient was not accepted');
         this.#db.prepare("UPDATE deliveries SET status='sent' WHERE reportId=? AND recipient=?").run(reportId,recipient);
       } catch {
         notice(this.#db,'mail','An SMTP attempt could not be confirmed');
       }
     }
+    transport.close();
     const incomplete = this.#db.prepare("SELECT 1 FROM deliveries WHERE reportId=? AND status!='sent'").get(reportId);
     this.#db.prepare('UPDATE reports SET delivery=? WHERE id=?').run(incomplete ? 'uncertain' : 'sent',reportId);
   }
@@ -133,7 +150,8 @@ export class Automation {
               this.#db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(job.id);
               if (rule.kind === 'reports') {
                 if (!template) throw new Error('Report template missing');
-                await this.#report(rule,job,reportWindow(template,customer.id,due,timeZone),missed,latestMissed);
+                const recipients = [...new Set([...rule.recipients,...(rule.useCustomerEmail && customer.email ? [customer.email] : [])])];
+                await this.#report(rule,recipients,job,reportWindow(template,customer.id,due,timeZone),missed,latestMissed);
               }
               if (rule.kind === 'sync') {
                 const end = dayOffset(scheduledDay(due,timeZone),-1);
@@ -171,13 +189,13 @@ export class Automation {
     return options.metrics.some(metric => data.summary[metric].value !== null);
   }
 
-  async #report(rule: Rule, job: Job, options: ReportOptions, missed: boolean, latestMissed?: string) {
-    const eligible = rule.recipients.length > 0 && this.#hasReportData(options);
+  async #report(rule: Rule, recipients:string[], job: Job, options: ReportOptions, missed: boolean, latestMissed?: string) {
+    const eligible = recipients.length > 0 && this.#hasReportData(options);
     const send = eligible && (!missed || rule.mode === 'all' || rule.mode === 'latest' && job.due === latestMissed);
     const review = eligible && missed && rule.mode === 'review';
     const id = await archiveReport(this.#db,options,review ? 'review' : send ? 'queued' : 'archived',job.id);
     this.#db.prepare('UPDATE jobs SET reportId=? WHERE id=?').run(id,job.id);
-    for (const recipient of rule.recipients) {
+    for (const recipient of recipients) {
       if (send || review) this.#db.prepare("INSERT OR IGNORE INTO deliveries VALUES (?,?,'queued')").run(id,recipient);
     }
     const pending = this.#db.prepare("SELECT COUNT(*) AS count FROM deliveries WHERE reportId=? AND status='queued'").get(id);

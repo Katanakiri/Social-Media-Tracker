@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Cable, ChevronRight, CircleCheck, ExternalLink, Plus, RefreshCw, Settings2, Trash2, Users, X } from 'lucide-react';
 import { dayOffset, metricLabel, metrics, observationFields, platforms, statuses, today, type Account, type Content, type Customer, type ImportMapping, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
 import { api, Dialog, field, fileData, form, format, isSafeUrl, optionalNumber, PlatformIcon, useResource, type Translate } from './ui.tsx';
 
 export interface State {
   customers:Customer[]; accounts:Array<Account & {customer:string}>; supported:Platform[];
-  connectors:Partial<Record<Platform,boolean>>; schedulerPaused:boolean; smtp:boolean;
+  connectors:Partial<Record<Platform,boolean>>; schedulerPaused:boolean; smtp:boolean; callbackBase?:string;
 }
 export type Operate = (run:()=>Promise<unknown>, success?:string) => Promise<boolean>;
 interface Props { state:State; lang:Language; t:Translate; operate:Operate; version:number; query:Query; search:string }
@@ -15,20 +15,24 @@ function AccountOptions({state}:{state:State}) {
     {account.customer} · {account.platform} · {account.handle}</option>)}</>;
 }
 
-export function CustomerForm({customer,t,operate,close}:{customer?:Customer;t:Translate;operate:Operate;close:()=>void}) {
+export function CustomerForm({customer,groups=[],t,operate,close}:{customer?:Customer;groups?:string[];t:Translate;operate:Operate;close:()=>void}) {
+  const groupList = useId();
   const [logo,setLogo] = useState<string|null>(customer?.logo ?? null);
   const [busy,setBusy] = useState(false);
   return <form className="form-grid" onSubmit={async event => {
     const data = form(event); setBusy(true);
     const ok = await operate(() => api(customer ? '/customers/'+customer.id : '/customers',customer ? 'PUT' : 'POST',
-      {name:field(data,'name'),group:field(data,'group'),color:field(data,'color'),logo}),t('Kunde gespeichert','Customer saved'));
+      {name:field(data,'name'),group:field(data,'group'),email:field(data,'email'),color:field(data,'color'),logo}),t('Kunde gespeichert','Customer saved'));
     setBusy(false); if (ok) close();
   }}>
     <label className="wide">{t('Kundenname','Customer name')}<input name="name" required maxLength={120} autoFocus
       placeholder={t('z. B. Studio Nord','e.g. Studio North')} defaultValue={customer?.name}/></label>
-    <label>{t('Gruppe (optional)','Group (optional)')}<input name="group" maxLength={80}
-      placeholder={t('z. B. Agenturkunden','e.g. Agency clients')} defaultValue={customer?.group}/></label>
+    <label>{t('Berichtsgruppe (optional)','Report group (optional)')}<input name="group" maxLength={80} list={groupList}
+      placeholder={t('z. B. Studio-Verbund','e.g. Studio group')} defaultValue={customer?.group}/>
+      <datalist id={groupList}>{groups.map(group => <option value={group} key={group}/>)}</datalist></label>
     <label>{t('Akzentfarbe','Accent color')}<input name="color" type="color" defaultValue={customer?.color ?? '#7657e8'}/></label>
+    <label className="wide">{t('E-Mail für Berichte (optional)','Report email (optional)')}<input name="email" type="email"
+      defaultValue={customer?.email} maxLength={254} autoComplete="email"/></label>
     <label className="wide">{t('Logo (PNG oder JPEG)','Logo (PNG or JPEG)')}<input type="file" accept="image/png,image/jpeg" onChange={async event => {
       const file = event.target.files?.[0];
       if (file) await operate(async () => setLogo(await fileData(file,250000)));
@@ -54,7 +58,8 @@ export function CustomersPage({state,t,operate,search,onDeleted}:{state:State;t:
         return <section className="panel client" key={customer.id}>
           <div className="panel-title"><div className="inline">{customer.logo ? <img className="customer-logo" src={customer.logo} alt=""/> :
             <span className="customer-logo initial" style={{background:customer.color+'23',color:customer.color}}>{customer.name.slice(0,2).toUpperCase()}</span>}
-            <div><h2>{customer.name}</h2><p>{customer.group || t('Kundenprofil','Customer profile')}</p></div></div>
+            <div><h2>{customer.name}</h2><p>{customer.group || t('Kundenprofil','Customer profile')}</p>
+              {customer.email && <small>{customer.email}</small>}</div></div>
             <button type="button" className="icon-btn" title={t('Kunde bearbeiten','Edit customer')} onClick={() => setEdit(customer)}><Settings2 size={17}/></button></div>
           <div className="account-list">{accounts.map(account => <div className="account-line" key={account.id}><PlatformIcon platform={account.platform}/>
             <div><b>{account.platform}</b><small>{account.handle}</small></div>
@@ -71,7 +76,8 @@ export function CustomersPage({state,t,operate,search,onDeleted}:{state:State;t:
     </div>
     {!customers.length && <div className="panel empty"><Users size={30}/><h2>{t('Keine Kundenprofile','No customer profiles')}</h2><p>{t('Lege ein Kundenprofil an, um Plattform-Accounts zu bündeln.','Create a customer profile to organize platform accounts.')}</p></div>}
     {edit && <Dialog title={t('Kunde bearbeiten','Edit customer')} onClose={() => setEdit(undefined)}>
-      <CustomerForm customer={edit} t={t} operate={operate} close={() => setEdit(undefined)}/>
+      <CustomerForm customer={edit} groups={[...new Set(state.customers.map(customer => customer.group).filter(Boolean))]}
+        t={t} operate={operate} close={() => setEdit(undefined)}/>
       <button className="text-btn delete-customer edit-delete" onClick={() => {setDeleteCustomer(edit);setEdit(undefined);}}>
         <Trash2 size={15}/>{t('Kunde löschen','Delete customer')}</button>
     </Dialog>}
@@ -303,33 +309,45 @@ function ContentSamples({contentId,t,lang,version}:{contentId:string;t:Translate
 
 export function ConnectionsPage({state,t,operate,query,version}:Props) {
   const [setup,setSetup] = useState<Platform>();
+  const [desktop,setDesktop] = useState<{clientId:string;clientSecret:string}>();
   const [connect,setConnect] = useState<Account>();
+  const [disconnect,setDisconnect] = useState<Account>();
   const [logs,setLogs] = useState<string>();
   const [loading,setLoading] = useState<string>();
   const results = useResource<Array<{time:string;status:string;message:string}>>(logs ? '/accounts/'+logs+'/logs' : '/notices',version);
+  const local = ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
+  const chooseSetup = (platform:Platform) => {setDesktop(undefined);setSetup(platform);};
+  const callback = (platform:Platform) => (state.callbackBase ?? 'http://127.0.0.1:3000')+'/api/oauth/callback/'+platform;
   return <>
+    {!local && <p className="hint">{t('Für die Anmeldung mit deinem eigenen YouTube-Konto öffne die App lokal auf deinem PC.',
+      'Open the app locally on your PC to sign in with your own YouTube account.')}</p>}
     <div className="provider-grid">{state.supported.map(provider => <section key={provider} className="panel provider"><PlatformIcon platform={provider}/>
       <div><h3>{provider}</h3><span className="muted">{state.connectors[provider] ? t('App eingerichtet','App configured') : t('OAuth-App erforderlich','OAuth app required')}</span></div>
-      <button className="icon-btn" title={t('OAuth konfigurieren','Configure OAuth')} onClick={() => setSetup(provider)}><Settings2 size={18}/></button>
+      <button className="icon-btn" title={t('OAuth konfigurieren','Configure OAuth')} disabled={provider === 'YouTube' && !local}
+        onClick={() => chooseSetup(provider)}><Settings2 size={18}/></button>
     </section>)}</div>
     <section className="panel section-panel">
       <div className="panel-title"><div><h2>{t('Account-Verbindungen','Account connections')}</h2><p>{t('Offizielle Anmeldung, letzter Abruf und Fehlerprotokoll','Official authorization, last sync, and error log')}</p></div><Cable size={21}/></div>
       <div className="table-scroll"><table><thead><tr><th>Account</th><th>Status</th><th>{t('Letzter Abruf (UTC)','Last sync (UTC)')}</th><th>{t('Nächster Abruf (UTC)','Next sync (UTC)')}</th><th>{t('Aktionen','Actions')}</th></tr></thead><tbody>
         {state.accounts.filter(account => !account.demo).map(account => <tr key={account.id}><td><div className="inline"><PlatformIcon platform={account.platform}/>
-          <div><b>{account.handle}</b><small>{account.customer} · {account.platform}</small></div></div></td><td>
+          <div><b>{account.handle}</b><small>{account.customer} · {account.platform}</small>
+            {account.connectionLabel && <small>{t('Plattformkonto','Platform account')} · {account.connectionLabel}</small>}</div></div></td><td>
           <span className={'badge '+(account.connectionStatus === 'connected'?'good':'')}>{account.connectionStatus === 'connected' ? t('Verbunden','Connected')
             : account.connectionStatus === 'error' ? t('Fehler','Error') : t('Import','Import')}</span>
           {account.connectionError && <small className="error-text">{account.connectionError}</small>}
           {account.quota && <small title={account.quota}>{t('API-Auslastung verfügbar','API usage available')}</small>}</td>
           <td>{account.lastSync?.slice(0,16).replace('T',' ') ?? '—'}</td><td>{account.nextSync?.slice(0,16).replace('T',' ') ?? '—'}</td><td><div className="inline">
-            {state.supported.includes(account.platform) && <button className="button secondary small-btn" onClick={() => state.connectors[account.platform] ? setConnect(account) : setSetup(account.platform)}>{t('Anmelden','Sign in')}</button>}
-            {account.connectionStatus && <><button className="icon-btn" title={t('Jetzt abrufen','Sync now')} disabled={loading === account.id} onClick={async () => {
+            {state.supported.includes(account.platform) && <button className="button secondary small-btn" disabled={account.platform === 'YouTube' && !local}
+              onClick={() => state.connectors[account.platform] ? setConnect(account) : chooseSetup(account.platform)}>{state.connectors[account.platform]
+                ? account.connectionStatus ? t('Erneut anmelden','Sign in again') : t('Anmelden','Sign in') : t('OAuth einrichten','Set up OAuth')}</button>}
+            {account.connectionStatus && <><button className="button secondary small-btn" disabled={loading === account.id} onClick={async () => {
               setLoading(account.id);
               await operate(() => api('/accounts/'+account.id+'/sync','POST',{start:query.start,end:query.end}),
                 t('Abruf abgeschlossen','Sync completed'));
               setLoading(undefined);
-            }}><RefreshCw size={17}/></button><button className="text-btn" onClick={() => setLogs(account.id)}>{t('Protokoll','Log')}</button>
-            <button className="icon-btn" title={t('Verbindung trennen','Disconnect')} onClick={() => void operate(() => api('/accounts/'+account.id+'/disconnect','POST',{}),t('Verbindung getrennt','Disconnected'))}><X size={16}/></button></>}</div></td></tr>)}
+            }}><RefreshCw size={15}/>{loading === account.id ? t('Ruft ab …','Syncing…') : t('Jetzt abrufen','Sync now')}</button>
+            <button className="text-btn" onClick={() => setLogs(account.id)}>{t('Protokoll','Log')}</button>
+            <button className="icon-btn" title={t('Verbindung trennen','Disconnect')} onClick={() => setDisconnect(account)}><X size={16}/></button></>}</div></td></tr>)}
         {!state.accounts.some(account => !account.demo) && <tr><td colSpan={5} className="table-empty">{t('Lege zuerst ein echtes Kundenprofil mit Plattform-Account an.','Create a real customer and platform account first.')}</td></tr>}
       </tbody></table></div>
     </section>
@@ -339,10 +357,30 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
         redirect:field(data,'redirect') || undefined,graphVersion:field(data,'graphVersion') || undefined,
         monetary:data.has('monetary'),demographics:data.has('demographics')}),
         t('App-Zugang gespeichert','App credentials saved'))) setSetup(undefined);
-    }}><p className="muted wide">{setup === 'Instagram' ? t('Facebook Login für professionelle Instagram-Konten mit verknüpfter Facebook-Seite.','Facebook Login for professional Instagram accounts linked to a Facebook Page.')
+    }}><p className="muted wide">{setup === 'YouTube'
+      ? t('Aktiviere YouTube Data API v3 und YouTube Analytics API in der Google Cloud Console. Erstelle eine OAuth-Client-ID vom Typ Desktop-App.',
+        'Enable YouTube Data API v3 and YouTube Analytics API in Google Cloud Console. Create a Desktop app OAuth client ID.')
+      : setup === 'Instagram' ? t('Facebook Login für professionelle Instagram-Konten mit verknüpfter Facebook-Seite.','Facebook Login for professional Instagram accounts linked to a Facebook Page.')
       : t('Registriere eine App beim Anbieter und hinterlege die erlaubte lokale Rückrufadresse.','Register an app with the provider and allow the local callback address.')}</p>
-      <label>Client ID<input name="clientId" required autoComplete="off"/></label><label>Client Secret<input type="password" name="clientSecret" required autoComplete="new-password"/></label>
-      <label className="wide">{t('Lokaler Rückruf (optional)','Local callback (optional)')}<input name="redirect" type="url" placeholder={location.origin+'/api/oauth/callback/'+setup}/></label>
+      {setup === 'YouTube' && <label className="wide">{t('Google-Desktop-JSON laden (optional)','Load Google Desktop JSON (optional)')}
+        <input type="file" accept=".json,application/json" onChange={event => {
+          const file = event.target.files?.[0];
+          if (!file) return;
+          void operate(async () => {
+            if (file.size > 20000) throw new Error(t('Wähle die heruntergeladene OAuth-JSON-Datei.','Choose the downloaded OAuth JSON file.'));
+            let config: {client_id?:unknown;client_secret?:unknown} | undefined;
+            try { config = JSON.parse(await file.text())?.installed; }
+            catch { throw new Error(t('Die OAuth-JSON-Datei konnte nicht gelesen werden.','Could not read the OAuth JSON file.')); }
+            if (typeof config?.client_id !== 'string' || typeof config?.client_secret !== 'string') {
+              throw new Error(t('Die Datei muss Zugangsdaten für eine Google-Desktop-App enthalten.','The file must contain Google Desktop app credentials.'));
+            }
+            setDesktop({clientId:config.client_id,clientSecret:config.client_secret});
+          });
+        }}/></label>}
+      <label>Client ID<input key={desktop?.clientId ?? 'manual-id'} name="clientId" defaultValue={desktop?.clientId} required autoComplete="off"/></label>
+      <label>Client Secret<input key={desktop?.clientId ?? 'manual-secret'} type="password" name="clientSecret"
+        defaultValue={desktop?.clientSecret} required autoComplete="new-password"/></label>
+      <label className="wide">{t('Lokaler Rückruf (optional)','Local callback (optional)')}<input name="redirect" type="url" placeholder={callback(setup)}/></label>
       {(setup === 'Instagram' || setup === 'Facebook') && <label>Graph API<input name="graphVersion" placeholder="v24.0"/></label>}
       {setup === 'YouTube' && <label className="choice wide"><input name="monetary" type="checkbox"/>{t('Monetarisierungs-Statistiken anfragen','Request monetization statistics')}</label>}
       {setup === 'YouTube' && <label className="choice wide"><input name="demographics" type="checkbox"/>{t('Aggregierte Zielgruppendaten abrufen','Fetch aggregate audience data')}</label>}
@@ -355,6 +393,14 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
         <label className="wide">{t('Offizielle Konto-/Seiten-ID bei mehreren zulässigen Assets','Official account or page ID if multiple assets are eligible')}<input name="asset" placeholder={t('Optional','Optional')}/></label>
         <button className="button primary wide"><ExternalLink size={16}/>{t('Weiter zur Plattform','Continue to platform')}</button>
       </form></Dialog>}
+    {disconnect && <Dialog title={t('Verbindung trennen','Disconnect account')} onClose={() => setDisconnect(undefined)}>
+      <p>{disconnect.connectionLabel || disconnect.handle}</p>
+      <p>{t('Die App entfernt die lokale Anmeldung und behält bisherige Messwerte. Das Profil kannst du unter Kunden & Accounts vollständig löschen.',
+        'The app removes the local sign-in and keeps existing measurements. Delete the profile under Customers & accounts to remove it completely.')}</p>
+      <button className="button danger" onClick={async () => {
+        if (await operate(() => api('/accounts/'+disconnect.id+'/disconnect','POST',{}),t('Verbindung getrennt','Disconnected'))) setDisconnect(undefined);
+      }}>{t('Jetzt trennen','Disconnect now')}</button>
+    </Dialog>}
     {logs && <Dialog title={t('Abrufprotokoll','Sync log')} onClose={() => setLogs(undefined)}><div className="stack">
       {results.loading ? t('Lädt …','Loading…') : !results.data?.length ? t('Keine Einträge','No entries')
         : results.data.map((log,index) => <div className="inline" key={index}><CircleCheck size={15}/><span>{log.time.slice(0,16)} · {log.status}<small>{log.message}</small></span></div>)}</div></Dialog>}

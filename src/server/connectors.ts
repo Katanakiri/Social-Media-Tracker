@@ -8,7 +8,7 @@ export const supportedProviders = ['YouTube','Instagram','TikTok','Facebook'] as
 export type Provider = typeof supportedProviders[number];
 export interface AppCredentials { clientId: string; clientSecret: string; redirect?: string; graphVersion?: string; monetary?: boolean; demographics?: boolean }
 interface Token { access_token: string; refresh_token?: string; expires_in?: number; expiresAt?: number }
-interface Attempt { provider: Provider; accountId: string; assetId?: string; verifier: string; redirect: string; expires: number }
+interface Attempt { provider: Provider; accountId: string; assetId?: string; verifier: string; redirect: string; expires: number; claimed?: boolean }
 interface Asset { id: string; label: string; accessToken?: string }
 type Post = Omit<Content,'id'> & {externalId:string};
 interface SyncData {
@@ -254,7 +254,9 @@ export class Connectors {
       || destination.search || destination.hash || destination.username || destination.password) {
       throw new ProviderError(400,'Use a registered local callback for this provider');
     }
-    for (const [key,attempt] of this.#attempts) if (attempt.expires <= Date.now()) this.#attempts.delete(key);
+    for (const [key,attempt] of this.#attempts) {
+      if (attempt.expires <= Date.now() || attempt.accountId === accountId) this.#attempts.delete(key);
+    }
     if (this.#attempts.size >= 100) throw new ProviderError(429,'Too many pending authorizations');
     const state = csrfState(), verifier = csrfState();
     const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -263,7 +265,7 @@ export class Connectors {
     if (provider === 'YouTube') return endpoint(catalog.YouTube.authorize,{...options,client_id:config.clientId,
       scope:'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly'
       + (config.monetary ? ' https://www.googleapis.com/auth/yt-analytics-monetary.readonly' : ''),
-      access_type:'offline',prompt:'consent',code_challenge:challenge,code_challenge_method:'S256'}).href;
+      access_type:'offline',prompt:'select_account consent',code_challenge:challenge,code_challenge_method:'S256'}).href;
     if (provider === 'TikTok') return endpoint(catalog.TikTok.authorize,{...options,client_key:config.clientId,
       scope:'user.info.basic,video.list',code_challenge:createHash('sha256').update(verifier).digest('hex'),code_challenge_method:'S256'}).href;
     return endpoint(catalog[provider].authorize + '/' + (config.graphVersion || 'v24.0') + '/dialog/oauth',{
@@ -275,27 +277,37 @@ export class Connectors {
 
   async finish(provider: Provider, state: string, code: string) {
     const attempt = this.#attempts.get(state);
-    if (!attempt || attempt.provider !== provider || attempt.expires <= Date.now()) throw new ProviderError(400,'Authorization attempt expired or invalid');
-    this.#attempts.delete(state);
-    const config = this.#config(provider);
-    const token = await this.#token(provider,config,
-      {grant_type:'authorization_code',code,redirect_uri:attempt.redirect,...(!isMeta(provider) ? {code_verifier:attempt.verifier} : {})});
-    const asset = await selectAsset(provider,config,token,attempt.assetId);
-    if (this.isSyncing(attempt.accountId)) throw new ProviderError(409,'Wait until the current sync finishes');
-    if (!this.#db.prepare(`SELECT a.id FROM accounts a JOIN customers c ON c.id=a.customerId
-      WHERE a.id=? AND c.workspace='local' AND a.platform=?`).get(attempt.accountId,provider)) throw new ProviderError(404,'Account removed');
-    transaction(this.#db, () => {
-      this.#secrets.put('account:' + attempt.accountId,{token,asset});
-      this.#db.prepare("UPDATE accounts SET externalId=?,connectionStatus='connected',connectionError=NULL WHERE id=?")
-        .run(asset.id,attempt.accountId);
-    });
+    if (!attempt || attempt.claimed || attempt.provider !== provider || attempt.expires <= Date.now()) {
+      throw new ProviderError(400,'Authorization attempt expired or invalid');
+    }
+    attempt.claimed = true;
+    try {
+      const config = this.#config(provider);
+      const token = await this.#token(provider,config,
+        {grant_type:'authorization_code',code,redirect_uri:attempt.redirect,...(!isMeta(provider) ? {code_verifier:attempt.verifier} : {})});
+      const asset = await selectAsset(provider,config,token,attempt.assetId);
+      if (!this.#attempts.has(state)) throw new ProviderError(409,'Authorization was cancelled');
+      if (this.isSyncing(attempt.accountId)) throw new ProviderError(409,'Wait until the current sync finishes');
+      const account = this.#db.prepare(`SELECT a.id,a.externalId FROM accounts a JOIN customers c ON c.id=a.customerId
+        WHERE a.id=? AND c.workspace='local' AND a.platform=?`).get(attempt.accountId,provider);
+      if (!account) throw new ProviderError(404,'Account removed');
+      if (account.externalId && account.externalId !== asset.id) {
+        throw new ProviderError(409,'This profile is linked to a different channel. Create a separate platform account to keep its history distinct.');
+      }
+      transaction(this.#db, () => {
+        this.#secrets.put('account:' + attempt.accountId,{token,asset});
+        this.#db.prepare("UPDATE accounts SET externalId=?,connectionLabel=?,connectionStatus='connected',connectionError=NULL WHERE id=?")
+          .run(asset.id,asset.label,attempt.accountId);
+      });
+    } finally { this.#attempts.delete(state); }
   }
 
   disconnect(accountId: string) {
     if (this.isSyncing(accountId)) throw new ProviderError(409,'Wait until the current sync finishes');
+    for (const [key,attempt] of this.#attempts) if (attempt.accountId === accountId) this.#attempts.delete(key);
     transaction(this.#db, () => {
       this.#secrets.remove('account:' + accountId);
-      this.#db.prepare('UPDATE accounts SET externalId=NULL,connectionStatus=NULL,connectionError=NULL,quota=NULL WHERE id=?').run(accountId);
+      this.#db.prepare('UPDATE accounts SET connectionStatus=NULL,connectionError=NULL,quota=NULL WHERE id=?').run(accountId);
     });
   }
 

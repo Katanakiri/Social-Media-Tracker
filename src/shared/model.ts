@@ -22,11 +22,11 @@ export const defaults: Metric[] = ['views', 'likes', 'comments', 'shares'];
 export const statuses = ['observed', 'missing', 'pending', 'restricted', 'unavailable'] as const;
 export type Status = typeof statuses[number];
 export type Source = 'api' | 'import' | 'manual' | 'demo';
-export interface Customer { id: string; name: string; group: string; logo: string | null; color: string; demo: number }
+export interface Customer { id: string; name: string; group: string; logo: string | null; color: string; demo: number; email: string }
 export interface Account {
   id: string; customerId: string; platform: Platform; handle: string; demo: number;
   lastSync: string | null; connectionStatus: string | null; connectionError: string | null;
-  nextSync?: string | null; quota: string | null;
+  nextSync?: string | null; quota: string | null; connectionLabel?: string | null;
 }
 export interface Observation {
   accountId: string; day: string; metric: Exclude<Metric, 'engagement'>; value: number | null;
@@ -43,7 +43,7 @@ export interface Content {
 export interface Query {
   start: string; end: string; compareStart?: string; compareEnd?: string;
   compareMode?: CompareMode;
-  customerId?: string; platform?: Platform; accountId?: string;
+  customerId?: string; customerGroup?: string; platform?: Platform; accountId?: string;
   compareCustomerId?: string; comparePlatform?: Platform; compareAccountId?: string;
 }
 export const compareModes = ['previous','month','year','custom'] as const;
@@ -70,9 +70,14 @@ export interface Analysis {
 }
 export const catchupModes = ['archive', 'latest', 'all', 'review', 'skip'] as const;
 export type Catchup = typeof catchupModes[number];
-export interface ReportOptions extends Query { title: string; metrics: Metric[]; chart: Chart; color: string; language: Language; layout: 'standard' | 'compact' }
+export type MetricCharts = Partial<Record<Metric,Exclude<Chart,'donut'>>>;
+export interface ReportOptions extends Query {
+  title: string; metrics: Metric[]; chart: Chart; metricCharts?: MetricCharts; overviewChart?: boolean;
+  color: string; language: Language; layout: 'standard' | 'compact';
+}
 export interface ReportTemplate extends ReportOptions { id: string }
-export interface Report { id: string; title: string; start: string; end: string; created: string; delivery: string }
+export interface Report { id: string; title: string; start: string; end: string; created: string; delivery: string; customerIds?: string[] }
+export const reportTitle = (language:Language) => language === 'de' ? 'Social-Media-Bericht' : 'Social Media Report';
 export const dayOffset = (day: string, offset: number) => new Date(Date.parse(day + 'T00:00:00Z') + offset * 86400000).toISOString().slice(0, 10);
 export const today = () => new Date().toISOString().slice(0, 10);
 export const dashboardRange = (): Query => ({ start: dayOffset(today(), -30), end: dayOffset(today(), -1) });

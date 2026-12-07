@@ -4,6 +4,8 @@ Lokale Webanwendung zur Analyse mehrerer Kunden und ihrer Social-Media-Accounts.
 
 ## Start auf Windows oder Linux
 
+Für Windows führt das Handbuch vom Node.js-Installer und ZIP-Download bis zum ersten Demo-Bericht. Es erklärt außerdem die Funktionen Schritt für Schritt. [Windows-Start und Funktionshandbuch](HANDBUCH.md)
+
 Node.js 24 LTS und npm installieren. Im Repository ausführen:
 
 ```sh

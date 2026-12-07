@@ -41,9 +41,15 @@ flowchart LR
     Operations --> Store
 ```
 
-Vorgeschlagene Struktur nach Freigabe: `apps/web` für die Oberfläche, `apps/server` für HTTP, Fachmodule und Jobs, `packages/contracts` für gemeinsame öffentliche Schemas. Ein Modul verwaltet seine Schreiboperationen und bietet typisierte Anwendungsfunktionen an. Dashboard und Reports nutzen denselben Analysecode. API-Adapter kennen Plattformformate, Plattform-IDs, Scopes und Quoten. Sie liefern normalisierte Daten an das Importmodul und schreiben keine Reports oder Einschätzungen. Ein Adapter kann schrittweise Authentifizierung, Account-Erkennung, Inhaltslisten, Snapshots oder Tagesberichte unterstützen.
+Vorgeschlagene Struktur nach Freigabe: `apps/web` für die Oberfläche, `apps/server` für HTTP, Fachmodule und Jobs, `packages/contracts` für gemeinsame öffentliche Schemas. Ein Modul verwaltet seine Schreiboperationen und bietet typisierte Anwendungsfunktionen an. Dashboard und Reports nutzen denselben Analysecode. API-Adapter kennen Plattformformate, Plattform-IDs, Scopes und Quoten. Sie liefern normalisierte Daten an das Importmodul und schreiben keine Reports oder Einschätzungen. Ein ausgewiesener Funktionsumfang je Verbindung beschreibt Account-Erkennung, Inhaltslisten, Snapshots, Tagesberichte und tatsächlich freigegebene Kennzahlen. Der Authentifizierungsweg ist vom Abruf getrennt. Damit kann derselbe Adapter später mit einem freigegebenen Server-Callback betrieben werden. [Lokale API-Authentifizierung](LOCAL_AUTH.md)
 
 Der Browser bezieht Daten von derselben Origin. Plattformzugriffe, Token und SMTP bleiben im Backend. Der Scheduler läuft zunächst im selben Prozess. Längere Aufträge werden über eine persistente Lauf-ID gestartet und können über die Oberfläche abgefragt werden. Ein begrenzter Pool verhindert, dass parallele Abrufe, Exporte oder Chromium-Prozesse den Rechner überlasten.
+
+### Einzelplatz und spätere Mehrbenutzernutzung
+
+- **MVP:** Eine Installation startet mit einem Arbeitsbereich und einer stabilen lokalen Betreiberidentität. Kundenprofile bündeln Kanäle innerhalb dieses Arbeitsbereichs. Sie sind von den Anmeldeidentitäten getrennt.
+- **Modulgrenze:** Jede geschützte Anwendungsoperation erhält einen serverseitig bestimmten Arbeitsbereich und einen Akteur. Dies gilt auch für Exporte, Reports, Dateizugriffe und Jobs. Oberflächenfilter sind kein Zugriffsschutz. Schlüssel und referenzielle Integrität halten Kunden, Verbindungen und zugehörige Daten im Arbeitsbereich. Jobs handeln als Systemakteur mit definiertem Bereich. Personenbezogene Einstellungen wie Dashboard-Layout haben einen Akteursbezug.
+- **Spätere Erweiterung:** An derselben Grenze können echte Sitzungen, Arbeitsbereichsmitgliedschaften und bei Bedarf Kundenzugriffe geprüft werden. Der vorhandene Arbeitsbereich und seine Daten bleiben dabei erhalten. Der erste Betreiber kann einer echten Benutzeridentität zugeordnet werden. Vor Netzwerkbetrieb werden Rollen, Sitzungen, Berechtigungsprüfung für Hintergrundjobs und Tests über Arbeitsbereichsgrenzen eingeführt. Eine Mehrbenutzeroberfläche, ein externer Identitätsdienst und eine zweite Datenbank gehören erst bei entsprechendem Bedarf zur Ausbaustufe.
 
 ## 3. Relationales Datenmodell
 
@@ -51,8 +57,9 @@ Tabellennamen und Eindeutigkeitsregeln sind ein Entwurf. Technische Zeitpunkte w
 
 | Entität | Wesentliche Felder und Regeln |
 |---|---|
+| `workspaces`, `users` | Im MVP ein Arbeitsbereich und eine lokale Betreiberidentität mit stabilen IDs. Kunden, Verbindungen, Automatisierungsregeln, Berichte und weitere Fachdaten sind direkt oder über eindeutige Elternbeziehungen einem Arbeitsbereich zugeordnet. Spätere Mitgliedschaften und Sitzungen lassen sich über die vorhandenen IDs ergänzen. |
 | `customer_groups`, `customers` | ID, Name, optionale Gruppe, Kundenzone, Sprache für Reports, optionales Logo. Pro Kunde zunächst höchstens eine Gruppe. |
-| `social_accounts` | Kunde, Plattform, eindeutige externe ID innerhalb der Plattform, Anzeigename und Accounttyp. Lokal importierte Accounts erhalten eine stabile lokale ID. Verknüpfung mit einer späteren API-Identität erfordert explizite Zuordnung. |
+| `social_accounts` | Kunde, Plattform, eindeutige externe ID je Plattform und Arbeitsbereich, Anzeigename und Accounttyp. Lokal importierte Accounts erhalten eine stabile lokale ID. Verknüpfung mit einer späteren API-Identität erfordert explizite Zuordnung. |
 | `api_connections`, `connection_accounts` | Anbieter, gesicherte Zugangsdatenreferenz, freigegebene Scopes, Ablauf, Capability-Stand, letzter Versuch, letzter Erfolg, Status und letzter bereinigter Fehler. Zuordnung mehrerer Accounts bei gemeinsam autorisiertem Anbieterzugang möglich. |
 | `content_items` | Account, externe oder lokale Inhalts-ID, Typ, Titel, URL, Veröffentlichung, optionaler Elternbezug für Varianten. Eindeutigkeit pro Account. Erlaubt einen unbekannten Typ. |
 | `analysis_subjects` | Einheitliches Messziel mit FK auf genau einen Account oder einen Inhalt. Ein eindeutiges Messziel je Account bzw. Inhalt verhindert mehrdeutige Zuordnungen. |
@@ -61,7 +68,7 @@ Tabellennamen und Eindeutigkeitsregeln sind ein Entwurf. Technische Zeitpunkte w
 | `data_batches`, `sync_state` | Importcharge oder Job, Quellformat, Schema-Version, Status, Summen, betroffene Bereiche und Fehler. Synchronisationsstatus hält Cursor, geprüfte Fenster, letzte gesicherte Werte und gegebenenfalls Quotenbeobachtungen. |
 | `dashboard_configs` | Bereich, Widget-Reihenfolge, Metrik, Diagrammtyp, Filtervoreinstellungen. Versionierte JSON-Konfiguration für Layout. |
 | `report_templates`, `report_artifacts` | Versionierte Vorlagen mit Kennzahlen, Diagrammen, Filtern, Layout, Sprache, Farben und Logo. Archiv referenziert die konkrete Version, Datenstand, Abdeckung, PDF-Datei und Prüfsumme. |
-| `automation_rules`, `job_runs`, `report_deliveries` | Regel mit genau einem Geltungsbereich, Aufgabe, Zeitplan, Zone und Aktivstatus. Persistente Läufe mit Fälligkeit, Fenster, Status, Lease und Versuchen. Versandstatus und Versandhistorie je Report und Empfänger. |
+| `automation_rules`, `job_runs`, `report_deliveries` | Regel mit genau einem Geltungsbereich, Aufgabe, Zeitplan, Zone, Aktivstatus und Nachholmodus. Persistente Läufe mit Fälligkeit, Fenster, angewandtem Modus, Status, Lease und Versuchen. Versandstatus und Versandhistorie je Report und Empfänger, inklusive ausstehender Freigabe. |
 | `kpi_targets`, `notification_events` | Messbereich, Metrik, Schwelle, Vergleichsfenster, Mindestabdeckung, Statuswechsel und eindeutiger Ereignisschlüssel gegen Wiederholungen. |
 | `assets`, `backup_runs` | Generierte Dateischlüssel, Prüfsummen und referenzierte Logos oder PDFs. Backup-Metadaten dokumentieren Schema, Ergebnis und Wiederherstellungskompatibilität. |
 
@@ -76,6 +83,12 @@ Metrikdaten verwenden typisierte numerische Spalten, Währungen mit festgelegter
 - Absolute Änderung ist aktueller minus Vergleichswert. Prozentuale Änderung setzt eine positive, vergleichbare Basis voraus. EUR- und USD-Werte bleiben getrennt. Engagement-Quoten und Anteile benötigen einen gemeinsamen Nenner oder werden nebeneinander dargestellt. Rankings weisen fehlende Werte und ausgeschlossene Inhalte aus.
 - Bei API, Dateiimport und manueller Eingabe für dieselbe Beobachtung wird ein kanonischer Wert gewählt. Expliziter manueller Override mit Begründung hat Vorrang, danach offizieller API-Wert, danach Import. Berichte dokumentieren die wirksame Quelle und addieren keine überlappenden Quellen.
 
+### Datenabdeckung im Dashboard und im PDF
+
+- Die gemeinsame Analyseabfrage liefert zur Kennzahl den angefragten Zeitraum, Quelle, Datenstand und Abdeckung. Bei Tageswerten zählt sie für jede Kennzahl vorhandene gegen erwartete Account-Tage. Ein belegter Wert 0 gilt als vorhanden. Bei Snapshots zeigt sie vorhandene erforderliche Messpunkte und deren Zeitpunkte. Wenn die Quelle keinen aussagekräftigen Erwartungsumfang erlaubt, erscheint „Abdeckung unbekannt“ mit Begründung.
+- „Daten fehlen“, „ausstehend“, „Zugriff fehlt“ und „nicht verfügbar“ werden durch Text erklärt. Eine fachlich nicht anwendbare Kombination zählt nicht zum Nenner. Für einen gewählten Account, den eine Plattform für die Kennzahl nicht unterstützt, zeigt die Ansicht die Einschränkung neben der Abdeckung der berechtigten Accounts.
+- Dashboard und PDF verwenden dieselben Angaben und Werte. Zeitreihen lassen Lücken sichtbar. Ein aggregierter Teilwert wird als Teilwert mit seinen enthaltenen Accounts gekennzeichnet. Bei unvollständiger Vergleichsbasis entfallen Wachstum und Ranking für den nicht vergleichbaren Umfang. Nur eine ausdrücklich gewählte, fachlich vergleichbare Teilmenge erhält entsprechende Berechnungen. Im PDF bleiben Abdeckung und Datenstand am betreffenden Diagramm oder in dessen Tabelle sichtbar, auch in Graustufen.
+
 ### Betrieb und Leistung
 
 SQLite läuft mit Foreign Keys, WAL, kurzer Schreibtransaktion und konfiguriertem Busy-Timeout. Indizes beginnen mit den häufigsten Zugriffswegen, etwa Account und Veröffentlichungszeit, Messziel und Metrikversion mit Fenster sowie Jobstatus und Fälligkeit. Inhalte und Listen werden paginiert. Abrufe nutzen Batches, inkrementelle Zeitfenster und eine begrenzte Auswahl aktiver Inhalte je Konto. Erst Lastmessungen entscheiden über Voraggregation, zusätzliche Indizes oder eine separate Datenbank.
@@ -85,9 +98,23 @@ SQLite läuft mit Foreign Keys, WAL, kurzer Schreibtransaktion und konfigurierte
 1. Pro Regel und Aufgabe gilt die spezifischste Einstellung mit explizitem Aus-Schalter in der Reihenfolge **Kunde → Gruppe → global**. Ein Kundenstatus zeigt den effektiven Zeitplan, dessen Herkunft und den nächsten Lauf. Frequenz, Zeitzone, Ziele und Empfänger sind getrennte fachliche Einstellungen.
 2. Der Scheduler legt Läufe anhand eines eindeutigen Schlüssels aus Aufgabe, Regel, Ziel und Sollzeit bzw. Datenfenster an. Transaktionen und Leases schützen vor paralleler Übernahme, nach Ablauf kann ein unterbrochener Job erneut übernommen werden. API-Abruf und manueller Abruf verwenden dieselbe Logik und Konfliktprüfung.
 3. Beim Start werden ab einem persistenten Fortschritt die verpassten, zulässigen Abruffenster bestimmt. Historisch abrufbare Zeiträume können in Batches nachgezogen werden. Fehlende Snapshot-Zeitpunkte, nicht mehr abrufbare Fenster und temporäre Limits erscheinen als eigene Statusfälle. Wiederholungen respektieren `Retry-After` und Backoff.
-4. Ein Berichtslauf erzeugt zuerst einen unveränderlichen Datenstand für das Berichtsfenster. Vorschau und PDF teilen dieselbe Vorlage mit sicheren lokalen Assets. Das Erstellen, Speichern und Versenden sind getrennte Schritte mit wiederaufnehmbaren Statusübergängen. Nachgeholte PDFs werden archiviert. Standardvorschlag für verpasste E-Mails ist der jüngste gültige Bericht je Regel, weitere nur nach expliziter Einstellung.
+4. Ein Berichtslauf erzeugt zuerst einen unveränderlichen Datenstand für das Berichtsfenster. Vorschau und PDF teilen dieselbe Vorlage mit sicheren lokalen Assets. Das Erstellen, Speichern und Versenden sind getrennte Schritte mit wiederaufnehmbaren Statusübergängen. Die wirksame Nachholregel entscheidet über Archivierung und Versand.
 5. Je Empfänger wird der Versand einzeln protokolliert. Ein SMTP-Abbruch nach serverseitiger Annahme kann einen unklaren Zustellstatus erzeugen. Diesen Fall sichtbar machen und eine bewusste Wiederholung ermöglichen. Ein eindeutiger Schlüssel und stabile Message-ID helfen bei der Zuordnung, SMTP garantiert keine einmalige Zustellung.
 6. Benachrichtigungen werden bei Zustandsübergängen für Zielerreichung, Grenzwertverletzung und Laufprobleme protokolliert. Mindestdatenmenge, Abklingzeit und Deduplizierung begrenzen Wiederholungen. In-App-Meldungen sind der Standard, E-Mail kann später ergänzt werden.
+
+### Nachholmodi
+
+| Modus für verpasste Berichte | Archiv | Versand |
+|---|---|---|
+| Nur archivieren | Alle nachholbaren Berichte erstellen | Kein automatischer Versand |
+| Jüngsten versenden **(Standard)** | Alle nachholbaren Berichte erstellen | Nur den jüngsten versandfähigen Bericht je wirksamer Regel und Ziel aus diesem Wiederanlauf versenden |
+| Alle versenden | Alle nachholbaren Berichte erstellen | Alle versandfähigen Berichte in chronologischer Reihenfolge versenden |
+| Manuelle Freigabe | Alle nachholbaren Berichte zur Prüfung erstellen | Ausgewählte Berichte nach Vorschau und bewusster Versandfreigabe versenden |
+| Überspringen | Verpasste Läufe mit Grund protokollieren | Kein Versand für diese Läufe |
+
+Regeln vererben den Modus global, pro Gruppe und pro Kunde. Abruf-, Backup- und andere Aufgaben haben fachlich passende eigene Optionen. Automatische Abrufe können zulässige Zeitfenster nachziehen, nach Freigabe nachziehen oder auslassen. Verpasste Backups werden durch einen aktuellen Sicherungspunkt nachgeholt oder übersprungen. Laufhistorie und UI unterscheiden nicht mehr abrufbare Zeitfenster, bewusst übersprungene Aufgaben und fehlgeschlagene Läufe.
+
+Ein Wiederanlauf erfasst zunächst die Fälligkeiten bis zu einem festen Zeitpunkt. Für „Jüngsten versenden“ wird erst nach Auswahl des jüngsten versandfähigen Sollzeitpunkts ein Versand freigegeben. Ein verspätet fertiggestellter älterer Bericht löst keinen weiteren automatischen Versand aus. Abdeckung und Datenstand bleiben auch bei nachgeholten Berichten sichtbar. Regulär fällige Läufe verwenden weiterhin ihren normalen Versandplan. Wiederholungen verwenden vorhandene Artefakte und Versandstatus.
 
 ## 5. Sicherheit, Backup und Migration
 

@@ -2,16 +2,16 @@
 
 ## Projektphase
 
-Der aktuelle Stand ist ein Planungsentwurf. Quellcode, Migrationen, Abhängigkeiten, Build-Konfiguration und Implementierungsproben benötigen die Freigabe des Nutzers. Verwende den vorhandenen Checkout für die Aufgabe. Die Cloud-Aufgabe läuft in einer isolierten Umgebung. Erstelle einen separaten Git-Worktree nur bei ausdrücklicher Anforderung.
+Der aktuelle Stand ist eine vertiefte Planung. Die bestätigten Produktentscheidungen stehen in [ROADMAP.md](ROADMAP.md#bestätigte-entscheidungen). Quellcode, Migrationen, Abhängigkeiten, Build-Konfiguration und Implementierungsproben benötigen die gesonderte Freigabe des Nutzers. Verwende den vorhandenen Checkout für die Aufgabe. Die Cloud-Aufgabe läuft in einer isolierten Umgebung. Erstelle einen separaten Git-Worktree nur bei ausdrücklicher Anforderung.
 
 ## Fachliche Leitplanken
 
 - Lies vor Änderungen [README.md](README.md), [ARCHITECTURE.md](ARCHITECTURE.md) und die zur Aufgabe passende Phase in [ROADMAP.md](ROADMAP.md). Prüfe Plattformabhängigkeiten in [PLATFORM_APIS.md](PLATFORM_APIS.md).
-- Halte den Betrieb auf Windows und den modularen Monolithen als Ausgangspunkt ein. Ein zusätzlicher Dienst braucht einen konkreten Betriebsgrund. Dokumentiere Entscheidungen, die vom freigegebenen Entwurf abweichen.
-- Verwende ausschließlich offizielle Plattform-APIs und autorisierte Datenquellen. Prüfe für jede Integration die konkrete API-Version, Berechtigungen, Definitionen, Limits und Aufbewahrung. Führe reale OAuth- und API-Tests nur mit autorisierten Testkonten aus.
-- Halte 0, fehlend, ausstehend und nicht verfügbar auseinander. Erhalte Herkunft, Zeitraum und Einheit. Fasse Werte nur nach einer expliziten Aggregationsregel zusammen. Dashboard, PDF und Datenexport verwenden dieselben fachlichen Berechnungen.
+- Halte den Betrieb auf Windows und den modularen Monolithen als Ausgangspunkt ein. Trenne Kundenprofile von Benutzeridentitäten. Führe einen Arbeitsbereich und eine Akteursgrenze für jeden geschützten Anwendungsfall einschließlich Jobs und Dateizugriff. Dokumentiere Entscheidungen, die vom freigegebenen Entwurf abweichen.
+- Verwende ausschließlich offizielle Plattform-APIs und autorisierte Datenquellen. Prüfe die lokalen Authentifizierungsoptionen sowie API-Version, Berechtigungen, Definitionen, Limits und Aufbewahrung pro Produkt. Führe Live-Tests nur mit autorisierten Testkonten aus. Ein externer Callback-Dienst braucht einen belegten technischen Bedarf und ausdrückliche Nutzerfreigabe. Kostenpflichtige Zugänge und Dienste brauchen ebenfalls ausdrückliche Freigabe. [Lokale API-Authentifizierung](LOCAL_AUTH.md)
+- Halte 0, fehlend, ausstehend und nicht verfügbar auseinander. Erhalte Herkunft, Zeitraum und Einheit. Fasse Werte nur nach einer expliziten Aggregationsregel zusammen. Dashboard, PDF und Datenexport verwenden dieselben fachlichen Berechnungen. Dashboard und PDF weisen die Datenabdeckung sichtbar aus.
 - Halte Berechtigungsdaten im Backend und verwende im Repository ausschließlich Platzhalter oder synthetische Fixtures. Bereinige Logs von Token, SMTP-Daten und unnötigen personenbezogenen Daten.
-- Bewahre Idempotenz für Abrufe, Imports und Jobs. Änderungen an Löschung, Backup, Restore und Versand erfordern Prüfungen der Auswirkungen auf bereits gespeicherte Daten.
+- Bewahre Idempotenz für Abrufe, Imports und Jobs. Nachholverhalten ist konfigurierbar. Standardmäßig werden alle nachholbaren PDFs archiviert und je wirksamer Regel und Ziel ausschließlich das jüngste versandfähige PDF automatisch versendet. Änderungen an Löschung, Backup, Restore und Versand erfordern Prüfungen der Auswirkungen auf bereits gespeicherte Daten.
 
 ## Qualität und Nachweise
 

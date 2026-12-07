@@ -4,9 +4,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import ExcelJS from 'exceljs';
 import { makeApp } from '../src/server/app.ts';
 import { exportRows, readImport } from '../src/server/files.ts';
 import { restoreBackup } from '../src/server/backup.ts';
+import { advanceDue, nextDue } from '../src/server/schedule.ts';
 import { type Analysis, type ReportOptions } from '../src/shared/model.ts';
 
 const range = {start:'2026-10-07',end:'2026-10-08'};
@@ -29,7 +31,8 @@ test('customer, import, observations, coverage, content, PDF archive and restore
   const account = await call('/accounts','POST',{customerId, platform:'Instagram', handle:'@test'});
   const accountId = account.json().id;
   assert.equal(account.statusCode,200,account.body);
-  assert.equal((await call('/accounts','POST',{customerId,platform:'TikTok',handle:'@tiktok'})).statusCode,200);
+  const secondAccount = await call('/accounts','POST',{customerId,platform:'TikTok',handle:'@tiktok'});
+  assert.equal(secondAccount.statusCode,200);
   const data = Buffer.from('day;metric;value;status;currency\n2026-10-05;views;9;observed;\n2026-10-06;views;1;observed;\n2026-10-07;views;0;observed;\n2026-10-08;views;;unavailable;').toString('base64');
   const preview = await call('/import','POST',{accountId,format:'csv',data});
   assert.equal(preview.json().count,4,preview.body);
@@ -39,6 +42,8 @@ test('customer, import, observations, coverage, content, PDF archive and restore
   let analysis:Analysis = (await call(endpoint)).json();
   assert.equal(analysis.summary.views.value,0);
   assert.equal(analysis.summary.views.coverage.unavailable,1);
+  assert.equal(analysis.summary.views.previousCoverage.observed,2);
+  assert.equal(analysis.summary.views.previous,10);
   assert.equal(analysis.summary.views.change,null);
   assert.equal(analysis.series[1].views,null);
   const manual = await call('/observations','POST',{accountId,day:range.end,metric:'views',value:20,status:'observed'});
@@ -46,6 +51,19 @@ test('customer, import, observations, coverage, content, PDF archive and restore
   analysis = (await call(endpoint)).json();
   assert.equal(analysis.summary.views.value,20);
   assert.equal(analysis.summary.views.change,100);
+  const compareAccountId = secondAccount.json().id;
+  for (const [day,value] of [[range.start,0],[range.end,5]] as const) {
+    assert.equal((await call('/observations','POST',{accountId:compareAccountId,day,metric:'views',value,status:'observed'})).statusCode,200);
+  }
+  const customComparison = {...report,accountId,compareAccountId,compareStart:range.start,compareEnd:range.end};
+  analysis = (await call('/analysis?' + new URLSearchParams({...range,accountId,compareAccountId,
+    compareStart:range.start,compareEnd:range.end}))).json();
+  assert.equal(analysis.summary.views.previous,5);
+  assert.equal(analysis.summary.views.previousCoverage.observed,2);
+  assert.equal(analysis.summary.views.change,300);
+  const template = await call('/templates','POST',customComparison);
+  assert.equal(template.statusCode,200,template.body);
+  assert.equal((await call('/templates')).json()[0].compareAccountId,compareAccountId);
 
   const excel = await call('/export?format=xlsx&accountId='+accountId);
   assert.equal(excel.statusCode,200,excel.body);
@@ -59,7 +77,7 @@ test('customer, import, observations, coverage, content, PDF archive and restore
   const snapshots = await call('/contents/'+content.json().id+'/samples');
   assert.equal(snapshots.json()[0].shares,0);
 
-  const pdf = await call('/reports/preview','POST',{...report,customerId,accountId});
+  const pdf = await call('/reports/preview','POST',{...customComparison,customerId});
   assert.equal(pdf.statusCode,200,pdf.body);
   assert.match(pdf.headers['content-type']!,/^application\/pdf/);
   assert.equal(pdf.rawPayload.subarray(0,4).toString(),'%PDF');
@@ -79,6 +97,90 @@ test('customer, import, observations, coverage, content, PDF archive and restore
     assert.equal(restored.prepare("SELECT payload FROM preferences WHERE name='schedulerPaused'").get()?.payload,'true');
     assert.equal(restored.prepare('SELECT COUNT(*) AS count FROM secrets').get()?.count,0);
   } finally { restored.close(); }
+});
+
+test('CSV and Excel imports accept mapped columns, preserve zero, and block invalid batches',async t => {
+  const {app,db} = await makeApp({database:':memory:',assets:false});
+  t.after(() => app.close());
+  const post = (url:string,payload:object) => app.inject({url:'/api'+url,method:'POST',payload,headers:{host:'127.0.0.1:3000'}});
+  const customer = await post('/customers',{name:'Import tests'});
+  const account = await post('/accounts',{customerId:customer.json().id,platform:'Instagram',handle:'mapped'});
+  const accountId = account.json().id;
+  const csv = Buffer.from('"Tag; UTC",Aufrufe,Likes,Einnahmen\n7.10.2026,0,20,"2,10"\n8.10.2026,42,,3').toString('base64');
+  const columns = await post('/import/columns',{format:'csv',data:csv});
+  assert.deepEqual(columns.json(),{columns:['Tag; UTC','Aufrufe','Likes','Einnahmen']});
+  const args = {accountId,format:'csv',data:csv,mapping:{mode:'wide',day:0,columns:{views:1,likes:2,revenue:3},currency:'EUR'}};
+  const preview = await post('/import',args);
+  assert.equal(preview.statusCode,200,preview.body);
+  assert.equal(preview.json().count,5);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM observations').get()?.count,0);
+  assert.equal((await post('/import',{...args,commit:true})).json().committed,true);
+  assert.equal((await post('/import',{...args,commit:true})).json().committed,true);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM observations').get()?.count,5);
+  assert.equal(db.prepare("SELECT value FROM observations WHERE day=? AND metric='views'").get(range.start)?.value,0);
+  assert.equal(db.prepare("SELECT value FROM observations WHERE day=? AND metric='revenue' AND currency='EUR'").get(range.start)?.value,2.1);
+  assert.equal(db.prepare("SELECT value FROM observations WHERE day=? AND metric='likes'").get(range.end),undefined);
+  assert.equal((await post('/import',{...args,mapping:{mode:'wide',day:0,columns:{views:0}},commit:true})).statusCode,400);
+
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet('Account data');
+  sheet.addRow(['Datum','Kennzahl','Messwert','Zustand']);
+  sheet.addRow([new Date('2026-10-09'),'views',123,'observed']);
+  sheet.getRow(5).values = ['31.02.2026','views',1,'observed'];
+  const excel = Buffer.from(await book.xlsx.writeBuffer()).toString('base64');
+  const invalid = await post('/import',{accountId,format:'xlsx',data:excel,commit:true,
+    mapping:{mode:'long',columns:{day:0,metric:1,value:2,status:3}}});
+  assert.equal(invalid.statusCode,200,invalid.body);
+  assert.equal(invalid.json().count,1);
+  assert.equal(invalid.json().committed,false);
+  assert.equal(invalid.json().errors[0].row,5);
+  assert.equal(db.prepare("SELECT value FROM observations WHERE day='2026-10-09'").get(),undefined);
+});
+
+test('local schedules keep their wall-clock hour across daylight saving changes',() => {
+  const zone = 'Europe/Berlin';
+  const beforeSpring = nextDue(new Date('2026-03-28T00:00:00Z'),2,zone);
+  assert.equal(beforeSpring,'2026-03-28T01:00:00.000Z');
+  const spring = advanceDue(beforeSpring,1,2,zone);
+  assert.equal(spring,'2026-03-29T01:00:00.000Z');
+  assert.equal(advanceDue(spring,1,2,zone),'2026-03-30T00:00:00.000Z');
+  const autumn = nextDue(new Date('2026-10-24T23:59:00Z'),2,zone);
+  assert.equal(autumn,'2026-10-25T00:00:00.000Z');
+  assert.equal(nextDue(new Date('2026-10-25T00:01:00Z'),2,zone),'2026-10-26T01:00:00.000Z');
+  assert.equal(advanceDue(autumn,1,2,zone),'2026-10-26T01:00:00.000Z');
+});
+
+test('scheduled reports use the local day and existing UTC rules keep their next run when edited',async t => {
+  const {app,db,automation} = await makeApp({database:':memory:',assets:false});
+  t.after(() => app.close());
+  const inject = (url:string, method:'GET'|'POST'|'PUT',payload?:object) =>
+    app.inject({url:'/api'+url,method,payload,headers:{host:'127.0.0.1:3000'}});
+  const customer = await inject('/customers','POST',{name:'Time zone tests'});
+  const template = await inject('/templates','POST',{...report,start:range.end});
+  const setup = {kind:'reports',scope:'customer',target:customer.json().id,enabled:true,
+    hour:0,every:1,mode:'archive',templateId:template.json().id,recipients:[]};
+  assert.equal((await inject('/automations','PUT',{...setup,timeZone:'Not/AZone'})).statusCode,400);
+  const created = await inject('/automations','PUT',setup);
+  assert.equal(created.statusCode,200,created.body);
+  const id = created.json().id;
+  const loadRule = () => JSON.parse(String(db.prepare('SELECT payload FROM rules WHERE id=?').get(id)?.payload));
+  const saveRule = (rule:object) => db.prepare('UPDATE rules SET payload=? WHERE id=?').run(JSON.stringify(rule),id);
+  const original = loadRule();
+  assert.equal(original.timeZone,'UTC');
+  const { timeZone: _legacyZone, ...legacy } = original;
+  saveRule({...legacy,next:'2026-10-30T00:00:00.000Z'});
+  await inject('/automations','PUT',{...setup,mode:'latest'});
+  assert.equal(loadRule().next,'2026-10-30T00:00:00.000Z');
+  assert.equal(loadRule().timeZone,'UTC');
+  const changed = await inject('/automations','PUT',{...setup,timeZone:'Asia/Tokyo'});
+  assert.equal(changed.statusCode,200,changed.body);
+  assert.equal(loadRule().timeZone,'Asia/Tokyo');
+  saveRule({...loadRule(),next:'2026-11-30T15:00:00.000Z'});
+  await automation.tick(new Date('2026-11-30T15:30:00Z'));
+  const saved = db.prepare('SELECT start,end FROM reports').get();
+  assert.equal(saved?.start,'2026-11-30');
+  assert.equal(saved?.end,'2026-11-30');
+  assert.equal(loadRule().next,'2026-12-01T15:00:00.000Z');
 });
 
 test('YouTube authorization and sync use official endpoints with a one-use PKCE state',async t => {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Cable, ChevronRight, CircleCheck, ExternalLink, Plus, RefreshCw, Settings2, Users, X } from 'lucide-react';
-import { dayOffset, metricLabel, metrics, platforms, statuses, today, type Account, type Content, type Customer, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
+import { dayOffset, metricLabel, metrics, observationFields, platforms, statuses, today, type Account, type Content, type Customer, type ImportMapping, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
 import { api, Dialog, field, fileData, form, format, isSafeUrl, optionalNumber, PlatformIcon, useResource, type Translate } from './ui.tsx';
 
 export interface State {
@@ -83,35 +83,117 @@ export function CustomersPage({state,t,operate,search}:{state:State;t:Translate;
   </>;
 }
 
+type ImportFile = { format:'csv'|'xlsx'; data:string; columns:string[] };
+type ImportPreview = { count:number; errors:Array<{row:number;message:string}>;
+  preview:Array<{day:string;metric:Metric;value:number|null}>; committed:boolean };
+
+function ImportPanel({state,t,lang,operate,accountId,setAccount}: Pick<Props,'state'|'t'|'lang'|'operate'>
+    & {accountId:string;setAccount:(id:string)=>void}) {
+  const [file,setFile] = useState<ImportFile>();
+  const [mode,setMode] = useState<ImportMapping['mode']>('wide');
+  const [assigned,setAssigned] = useState<Record<string,number>>({});
+  const [currency,setCurrency] = useState('');
+  const [preview,setPreview] = useState<ImportPreview>();
+  const [busy,setBusy] = useState(false);
+  const keys = (Object.keys(metrics) as Metric[]).filter(key => key !== 'engagement');
+  const fieldLabels = {day:t('Datum','Date'),metric:t('Kennzahl','Metric'),value:t('Wert','Value'),status:'Status',currency:t('Währung','Currency')};
+  const shown = mode === 'long' ? observationFields : ['day',...keys] as const;
+  const chosen = Object.fromEntries(shown.flatMap(key => assigned[key] === undefined ? [] : [[key,assigned[key]]]));
+  const valid = chosen.day !== undefined && new Set(Object.values(chosen)).size === Object.keys(chosen).length
+    && (mode === 'long' ? chosen.metric !== undefined && (chosen.value !== undefined || chosen.status !== undefined)
+      : Object.keys(chosen).length > 1 && (chosen.revenue === undefined || /^[A-Z]{3}$/.test(currency)));
+
+  function autoAssign(columns:string[], format:ImportMapping['mode']) {
+    const eligible = format === 'long' ? observationFields : ['day',...keys] as const;
+    const matches = eligible.flatMap(key => {
+      const labels = key === 'day' ? ['day','date','datum','tag'] : [key,
+        ...(Object.hasOwn(metrics,key) ? metrics[key as Metric].slice(0,2) : [])];
+      const index = columns.findIndex(column => labels.some(label => column.toLowerCase() === label.toLowerCase()));
+      return index < 0 ? [] : [[key,index] as const];
+    });
+    setAssigned(Object.fromEntries(matches));
+  }
+
+  async function load(input?:File) {
+    setFile(undefined);
+    setPreview(undefined);
+    if (!input) return;
+    setBusy(true);
+    await operate(async () => {
+      const format = input.name.toLowerCase().endsWith('.xlsx') ? 'xlsx' : 'csv';
+      const data = (await fileData(input)).split(',')[1];
+      const {columns} = await api<{columns:string[]}>('/import/columns','POST',{format,data});
+      const next = columns.some(column => column.toLowerCase() === 'metric') ? 'long' : 'wide';
+      setMode(next);
+      autoAssign(columns,next);
+      setFile({format,data,columns});
+    });
+    setBusy(false);
+  }
+
+  async function importFile(commit:boolean) {
+    if (!accountId || !file || !valid) return;
+    setBusy(true);
+    await operate(async () => {
+      const {day,...metrics} = chosen;
+      const mapping:ImportMapping = mode === 'long' ? {mode:'long',columns:chosen}
+        : {mode:'wide',day,columns:metrics,currency:currency || undefined};
+      const result = await api<ImportPreview>('/import','POST',{accountId,format:file.format,data:file.data,mapping,commit});
+      setPreview(result);
+    });
+    setBusy(false);
+  }
+
+  return <section className="panel section-panel">
+    <div className="panel-title"><div><h2>{t('Datei importieren','Import a file')}</h2>
+      <p>{t('CSV oder XLSX mit Spaltenzuordnung und Vorschau','CSV or XLSX with column mapping and preview')}</p></div><ArrowUpFromLine size={21}/></div>
+    <div className="form-grid">
+      <label className="wide">{t('Ziel-Account','Target account')}<select value={accountId} disabled={busy} onChange={event => {
+        setAccount(event.target.value); setPreview(undefined);
+      }}><option value="">{t('Account wählen','Select account')}</option><AccountOptions state={state}/></select></label>
+      <label className="wide">{t('Datei','File')}<input type="file" accept=".csv,.xlsx" disabled={busy} onChange={event => void load(event.target.files?.[0])}/></label>
+      {!file && <div className="hint wide">{t('Erste Zeile: Spaltennamen','First row: column names')}<br/><code>Datum;Aufrufe;Likes</code><br/><code>01.12.2026;1250;48</code></div>}
+      {file && <>
+        <label className="wide">{t('Tabellenaufbau','Table layout')}<select value={mode} disabled={busy} onChange={event => {
+          const next = event.target.value as ImportMapping['mode'];
+          setMode(next); autoAssign(file.columns,next); setPreview(undefined);
+        }}><option value="wide">{t('Eine Spalte pro Kennzahl','One column per metric')}</option>
+          <option value="long">{t('Eine Kennzahl pro Zeile','One metric per row')}</option></select></label>
+        {shown.map(key => <label key={key}>{Object.hasOwn(fieldLabels,key) ? fieldLabels[key as keyof typeof fieldLabels] : metricLabel(key as Metric,lang)}
+          <select value={assigned[key] ?? ''} disabled={busy} onChange={event => {
+            const next = {...assigned};
+            if (event.target.value === '') delete next[key];
+            else next[key] = Number(event.target.value);
+            setAssigned(next); setPreview(undefined);
+          }}>
+            <option value="">—</option>
+            {file.columns.map((column,index) => <option value={index} key={index}>{index+1} · {column || t('Ohne Titel','Untitled')}</option>)}
+          </select></label>)}
+        {mode === 'wide' && chosen.revenue !== undefined && <label>{t('Währung','Currency')}<input maxLength={3} value={currency} placeholder="EUR"
+          disabled={busy} onChange={event => {setCurrency(event.target.value.toUpperCase());setPreview(undefined);}}/></label>}
+        {mode === 'long' && <p className="hint wide">{t('In der Kennzahlspalte stehen Schlüssel wie views, likes oder comments.',
+          'Use keys such as views, likes, or comments in the metric column.')}</p>}
+        {!valid && <p className="hint wide">{t('Ordne die benötigten Felder unterschiedlichen Spalten zu.','Assign the required fields to distinct columns.')}</p>}
+        <button className="button secondary wide" disabled={busy || !accountId || !valid} onClick={() => void importFile(false)}>{t('Datei prüfen','Validate file')}</button>
+      </>}
+    </div>
+    {preview && <div className="stack" aria-live="polite">
+      <b>{preview.count} {preview.committed ? t('Messwerte importiert','observations imported') : t('gültige Messwerte','valid observations')}</b>
+      {preview.errors.map((error,index) => <small className="error-text" key={index}>{t('Zeile','Row')} {error.row} · {error.message}</small>)}
+      {!preview.committed && preview.preview.map((item,index) => <small key={index}>{item.day} · {metricLabel(item.metric,lang)} · {format(item.value,lang)}</small>)}
+      {!preview.committed && preview.count > 0 && !preview.errors.length && <button className="button primary" disabled={busy} onClick={() => void importFile(true)}>
+        {t('Daten übernehmen','Import rows')}</button>}
+    </div>}
+  </section>;
+}
+
 export function DataPage({state,t,lang,operate}:Props) {
   const [selected,setSelected] = useState('');
-  const [file,setFile] = useState<File>();
-  const [preview,setPreview] = useState<{count:number;errors:Array<{row:number;message:string}>;preview:Array<{day:string;metric:Metric;value:number|null}>}>();
   const [metric,setMetric] = useState<Metric>('views');
-  const current = selected || state.accounts.find(account => !account.demo)?.id || '';
-  async function importFile(commit:boolean) {
-    if (!current || !file) return;
-    await operate(async () => {
-      const data = (await fileData(file)).split(',')[1];
-      const result = await api<NonNullable<typeof preview>>('/import','POST',{accountId:current,
-        format:file.name.toLowerCase().endsWith('.xlsx') ? 'xlsx' : 'csv',data,commit});
-      setPreview(commit && !result.errors.length ? undefined : result);
-    },commit ? t('Import verarbeitet','Import processed') : undefined);
-  }
+  const current = state.accounts.some(account => account.id === selected && !account.demo) ? selected
+    : state.accounts.find(account => !account.demo)?.id ?? '';
   return <div className="workspace-grid">
-    <section className="panel section-panel"><div className="panel-title"><div><h2>{t('Datei importieren','Import a file')}</h2><p>{t('CSV oder XLSX mit Vorschau und Prüfung','CSV or XLSX with validation and preview')}</p></div><ArrowUpFromLine size={21}/></div>
-      <div className="form-grid">
-        <label className="wide">{t('Ziel-Account','Target account')}<select value={current} onChange={event => {setSelected(event.target.value);setPreview(undefined);}}>
-          <option value="">{t('Account wählen','Select account')}</option><AccountOptions state={state}/></select></label>
-        <label className="wide">{t('Datei','File')}<input type="file" accept=".csv,.xlsx" onChange={event => {setFile(event.target.files?.[0]);setPreview(undefined);}}/></label>
-        <div className="hint wide"><code>day,metric,value,status,currency</code><br/><code>2026-12-01,views,1250,observed,</code></div>
-        <button className="button secondary wide" disabled={!current || !file} onClick={() => void importFile(false)}>{t('Datei prüfen','Validate file')}</button>
-      </div>
-      {preview && <div className="stack"><b>{preview.count} {t('gültige Zeilen','valid rows')}</b>
-        {preview.errors.map(error => <small className="error-text" key={error.row}>{t('Zeile','Row')} {error.row} · {error.message}</small>)}
-        {preview.preview.map((item,index) => <small key={index}>{item.day} · {metricLabel(item.metric,lang)} · {format(item.value,lang)}</small>)}
-        {!preview.errors.length && <button className="button primary" onClick={() => void importFile(true)}>{t('Daten übernehmen','Import rows')}</button>}</div>}
-    </section>
+    <ImportPanel state={state} t={t} lang={lang} operate={operate} accountId={current} setAccount={setSelected}/>
     <section className="panel section-panel"><div className="panel-title"><div><h2>{t('Kennzahl erfassen','Record a metric')}</h2><p>{t('Messwert ergänzen oder Datenlücke markieren','Add a value or mark a gap')}</p></div><Plus size={21}/></div>
       <form className="form-grid" onSubmit={async event => {
         const data = form(event);
@@ -205,7 +287,7 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
     </section>)}</div>
     <section className="panel section-panel">
       <div className="panel-title"><div><h2>{t('Account-Verbindungen','Account connections')}</h2><p>{t('Offizielle Anmeldung, letzter Abruf und Fehlerprotokoll','Official authorization, last sync, and error log')}</p></div><Cable size={21}/></div>
-      <div className="table-scroll"><table><thead><tr><th>Account</th><th>Status</th><th>{t('Letzter Abruf','Last sync')}</th><th>{t('Nächster Abruf','Next sync')}</th><th>{t('Aktionen','Actions')}</th></tr></thead><tbody>
+      <div className="table-scroll"><table><thead><tr><th>Account</th><th>Status</th><th>{t('Letzter Abruf (UTC)','Last sync (UTC)')}</th><th>{t('Nächster Abruf (UTC)','Next sync (UTC)')}</th><th>{t('Aktionen','Actions')}</th></tr></thead><tbody>
         {state.accounts.filter(account => !account.demo).map(account => <tr key={account.id}><td><div className="inline"><PlatformIcon platform={account.platform}/>
           <div><b>{account.handle}</b><small>{account.customer} · {account.platform}</small></div></div></td><td>
           <span className={'badge '+(account.connectionStatus === 'connected'?'good':'')}>{account.connectionStatus === 'connected' ? t('Verbunden','Connected')

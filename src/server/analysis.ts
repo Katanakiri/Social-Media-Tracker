@@ -18,7 +18,8 @@ function summarize(window: Window, preceding: Window): Summary {
   const comparable = window.value !== null && preceding.value !== null && window.currency === preceding.currency
     && window.coverage.observed === window.coverage.expected && preceding.coverage.observed === preceding.coverage.expected;
   const difference = comparable ? window.value! - preceding.value! : null;
-  return { ...window, previous: preceding.value, difference, change: difference !== null && preceding.value! > 0
+  return { ...window, previous: preceding.value, previousCurrency: preceding.currency, previousCoverage: preceding.coverage,
+    difference, change: difference !== null && preceding.value! > 0
     ? difference / preceding.value! * 100 : null };
 }
 

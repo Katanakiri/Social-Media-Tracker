@@ -130,7 +130,10 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
             </BarChart>}
           </ResponsiveContainer> : <div className="empty-chart"><Activity size={26}/><span>{t('Keine vollständigen Tageswerte im Zeitraum','No complete daily values in this range')}</span></div>}
         </div>
-        <div className="chart-note"><Coverage stat={data?.summary[active]} t={t}/>{!!data?.summary[active].sources.length && <span>{t('Quellen','Sources')}: {data.summary[active].sources.map(source => sourceLabel(source,lang)).join(', ')}</span>}</div>
+        <div className="chart-note"><Coverage stat={data?.summary[active]} t={t}/>
+          {!!data?.summary[active].sources.length && <span>{t('Quellen','Sources')}: {data.summary[active].sources.map(source => sourceLabel(source,lang)).join(', ')}</span>}
+          {data?.summary[active].previousCoverage && <span>{t('Vergleich','Comparison')}: {shortDate(data.query.compareStart!,lang)} – {shortDate(data.query.compareEnd!,lang)}
+            {' · '}{data.summary[active].previousCoverage.observed}/{data.summary[active].previousCoverage.expected} {t('erfasst','covered')}</span>}</div>
       </section>
       <section className="panel distribution">
         <div className="panel-title"><div><h2>{t('Plattform-Mix','Platform mix')}</h2><p>{t('Anteil an erfassten Aufrufen','Share of recorded views')}</p></div><CircleHelp size={17} className="muted"><title>{t('Plattformen zählen Aufrufe unterschiedlich.','Platforms count views differently.')}</title></CircleHelp></div>

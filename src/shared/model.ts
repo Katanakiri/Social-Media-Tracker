@@ -30,6 +30,10 @@ export interface Observation {
   accountId: string; day: string; metric: Exclude<Metric, 'engagement'>; value: number | null;
   status: Status; currency: string; source: Source;
 }
+export const observationFields = ['day','metric','value','status','currency'] as const;
+export type ObservationField = typeof observationFields[number];
+export type ImportMapping = { mode: 'long'; columns: Partial<Record<ObservationField, number>> }
+  | { mode: 'wide'; day: number; columns: Partial<Record<Observation['metric'], number>>; currency?: string };
 export interface Content {
   id: string; accountId: string; title: string; kind: string; published: string;
   url: string; views: number | null; likes: number | null; comments: number | null; shares: number | null;
@@ -41,6 +45,7 @@ export interface Query {
 }
 export interface Summary {
   value: number | null; previous: number | null; difference: number | null; change: number | null; currency: string;
+  previousCurrency: string; previousCoverage: Summary['coverage'];
   limitation?: 'mixedCurrency' | 'nonAdditive';
   coverage: { observed: number; expected: number; missing: number; pending: number; restricted: number; unavailable: number };
   sources: Source[];

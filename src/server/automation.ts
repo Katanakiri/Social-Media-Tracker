@@ -7,12 +7,14 @@ import { analyze, accountList } from './analysis.ts';
 import { archiveReport } from './reports.ts';
 import { saveBackup } from './backup.ts';
 import { notice } from './store.ts';
+import { advanceDue, scheduledDay } from './schedule.ts';
 import type { SecretStore } from './secrets.ts';
 import type { Connectors } from './connectors.ts';
 
 export interface Rule {
   id: string; kind: 'reports' | 'sync' | 'backup'; scope: 'global' | 'group' | 'customer'; target: string;
   enabled: boolean; hour: number; every: number; mode: Catchup; templateId?: string; recipients: string[];
+  timeZone?: string;
   next: string; activated: string;
 }
 interface Job { id: string; ruleId: string; customerId: string; due: string; status: string; detail: string; reportId: string | null }
@@ -22,21 +24,11 @@ export function ruleList(db: DatabaseSync) {
   return db.prepare("SELECT payload FROM rules WHERE workspace='local'").all().map(row => JSON.parse(String(row.payload)) as Rule);
 }
 
-function atHour(value: string) { return value.slice(0,10) + 'T' + value.slice(11,13) + ':00:00.000Z'; }
-const addDays = (date: string, days: number) => dayOffset(date.slice(0,10),days) + date.slice(10);
-
-function reportWindow(template: ReportOptions, customerId: string, due: string): ReportOptions {
+function reportWindow(template: ReportOptions, customerId: string, due: string, timeZone: string): ReportOptions {
   const duration = Math.round((Date.parse(template.end)-Date.parse(template.start))/86400000);
-  const end = dayOffset(due.slice(0,10),-1);
+  const end = dayOffset(scheduledDay(due,timeZone),-1);
   return {...template,customerId,accountId:undefined,start:dayOffset(end,-duration),end,compareStart:undefined,compareEnd:undefined,
     compareCustomerId:undefined,compareAccountId:undefined,comparePlatform:undefined};
-}
-
-export function nextDue(now: Date, hour: number): string {
-  const next = new Date(now);
-  next.setUTCHours(hour,0,0,0);
-  if (next <= now) next.setUTCDate(next.getUTCDate()+1);
-  return next.toISOString();
 }
 
 export function inheritedRule(rules: Rule[], customer: Customer, kind: Rule['kind']) {
@@ -90,23 +82,26 @@ export class Automation {
     if (this.#running || this.paused) return;
     this.#running = true;
     try {
-      const current = atHour(now.toISOString());
+      const current = now.toISOString();
+      const missedBy = (due:string) => now.getTime() - Date.parse(due) >= 3600000;
       const customers = this.#db.prepare("SELECT * FROM customers WHERE workspace='local' AND demo=0 ORDER BY id").all() as unknown as Customer[];
       const rules = ruleList(this.#db);
       for (const rule of rules) {
         if (!rule.enabled || rule.next > current) continue;
+        const timeZone = rule.timeZone ?? 'UTC';
+        const advance = (due:string) => advanceDue(due,rule.every,rule.hour,timeZone);
         const applicable = customers.filter(customer => inheritedRule(rules,customer,rule.kind)?.id === rule.id);
         const dueDates = [];
-        for (let due = rule.next; due <= current && dueDates.length < 366; due = addDays(due,rule.every)) dueDates.push(due);
+        for (let due = rule.next; due <= current && dueDates.length < 366; due = advance(due)) dueDates.push(due);
         const storedTemplate = rule.kind === 'reports'
           ? this.#db.prepare("SELECT payload FROM templates WHERE id=? AND workspace='local'").get(rule.templateId ?? '') : undefined;
         const template = storedTemplate ? JSON.parse(String(storedTemplate.payload)) as ReportOptions : undefined;
         for (const customer of applicable) {
-          const missedDates = dueDates.filter(due => due < current);
+          const missedDates = dueDates.filter(missedBy);
           const latestMissed = rule.kind === 'reports' && rule.mode === 'latest' && template
-            ? missedDates.findLast(due => this.#hasReportData(reportWindow(template,customer.id,due))) : missedDates.at(-1);
+            ? missedDates.findLast(due => this.#hasReportData(reportWindow(template,customer.id,due,timeZone))) : missedDates.at(-1);
           for (const due of dueDates) {
-            const missed = due < current;
+            const missed = missedBy(due);
             this.#db.prepare("INSERT OR IGNORE INTO jobs(id,ruleId,customerId,due,status) VALUES (?,?,?,?,'queued')")
               .run(randomUUID(),rule.id,customer.id,due);
             const job = this.#db.prepare('SELECT * FROM jobs WHERE ruleId=? AND customerId=? AND due=?')
@@ -120,10 +115,10 @@ export class Automation {
               this.#db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(job.id);
               if (rule.kind === 'reports') {
                 if (!template) throw new Error('Report template missing');
-                await this.#report(rule,job,reportWindow(template,customer.id,due),missed,latestMissed);
+                await this.#report(rule,job,reportWindow(template,customer.id,due,timeZone),missed,latestMissed);
               }
               if (rule.kind === 'sync') {
-                const end = dayOffset(due.slice(0,10),-1);
+                const end = dayOffset(scheduledDay(due,timeZone),-1);
                 const accounts = accountList(this.#db,{customerId:customer.id}).filter(account => account.connectionStatus);
                 if (!accounts.length) throw new Error('No connected accounts');
                 const outcomes = await Promise.allSettled(accounts.map(account =>
@@ -131,7 +126,7 @@ export class Automation {
                 const failures = outcomes.filter(outcome => outcome.status === 'rejected').length;
                 if (failures) throw new Error(failures + ' account syncs failed or cannot be backfilled');
               }
-              if (rule.kind === 'backup') await saveBackup(this.#db,join(this.#data,'backups',due.slice(0,10)+'-'+rule.id+'.sqlite'));
+              if (rule.kind === 'backup') await saveBackup(this.#db,join(this.#data,'backups',scheduledDay(due,timeZone)+'-'+rule.id+'.sqlite'));
               this.#db.prepare("UPDATE jobs SET status='done' WHERE id=?").run(job.id);
             } catch (error) {
               const detail = error instanceof Error ? error.message : 'Automation failed';
@@ -144,7 +139,7 @@ export class Automation {
         if (last) {
           const stored = this.#db.prepare('SELECT payload FROM rules WHERE id=?').get(rule.id);
           if (stored && (JSON.parse(String(stored.payload)) as Rule).activated === rule.activated) {
-            rule.next = addDays(last,rule.every);
+            rule.next = advance(last);
             this.#db.prepare('UPDATE rules SET payload=? WHERE id=?').run(JSON.stringify(rule),rule.id);
           }
         }

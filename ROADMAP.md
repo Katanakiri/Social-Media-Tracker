@@ -4,7 +4,9 @@ Die folgenden Phasen bauen aufeinander auf. OAuth- und Kontoprüfungen können p
 
 ## Umsetzungsstand
 
-Der erste lokale Stand enthält den Arbeitsablauf von Kundenprofilen und Import bis Dashboard, PDF-Archiv und Backup. Adapter für YouTube, Instagram, Facebook und TikTok sind vorhanden. Plattformfreigaben, echte OAuth-Konten und SMTP-Versand bleiben separat abzunehmen. Das in der Planung beschriebene volle Metrikspektrum je Plattform, Zeitzonenpläne, erweiterte Rückfüllung und Mehrbenutzerbetrieb sind spätere Schritte.
+Der erste lokale Stand enthält den Arbeitsablauf von Kundenprofilen und Import bis Dashboard, PDF-Archiv und Backup. Adapter für YouTube, Instagram, Facebook und TikTok sind vorhanden. Plattformfreigaben, echte OAuth-Konten und SMTP-Versand bleiben separat abzunehmen. Das in der Planung beschriebene volle Metrikspektrum je Plattform, erweiterte Rückfüllung und Mehrbenutzerbetrieb sind spätere Schritte.
+
+Der Dateiimport unterstützt frei zuordenbare Spalten und sowohl Tageszeilen mit mehreren Kennzahlen als auch einzelne Messwertzeilen. Manuelle Berichte und Vorlagen können einen Vergleichszeitraum sowie einen eigenen Vergleichskunden, eine Vergleichsplattform oder einen Vergleichsaccount speichern. Das PDF zeigt die Abdeckung beider Zeiträume. Wiederkehrende Regeln verwenden ihre jeweilige Zeitzone und berücksichtigen die Zeitumstellung.
 
 | Phase | Priorität und Umfang | Voraussetzung | Abnahme |
 |---|---|---|---|

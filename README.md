@@ -20,8 +20,8 @@ Für die Entwicklung laufen `npm run dev:api` und `npm run dev` in zwei Terminal
 
 - Kundenprofile mit Gruppen, Akzentfarbe, Logo und mehreren Plattform-Accounts
 - Dashboard und Inhalte mit Filter, Suche, Sortierung, konfigurierbaren KPIs, Linien-, Balken- und Ringdiagrammen, Zeitvergleichen und Datenabdeckung
-- CSV-/XLSX-Import mit Prüfung und Vorschau, manuelle Messwerte, Inhaltsmesspunkte und CSV-/XLSX-Export
-- Berichte pro Kunde, Plattform oder Account und zusammengefasste Berichte mit PDF-Vorschau, Auswahl der Kennzahlen, Vorlagen und Archiv
+- CSV-/XLSX-Import mit Spaltenzuordnung, Prüfung und Vorschau, manuelle Messwerte, Inhaltsmesspunkte und CSV-/XLSX-Export
+- Berichte pro Kunde, Plattform oder Account und zusammengefasste Berichte mit PDF-Vorschau, frei wählbarem Vergleichsbereich, Vorlagen und Archiv
 - Geplante Abrufe, Berichte und Backups, Regeln pro Kunde, Gruppe und Installation, Nachholmodi für Berichte und optionaler Versand über konfiguriertes SMTP
 - KPI-Ziele, Meldungen, Abruf- und Laufhistorie, Deutsch/Englisch und Hell-/Dunkelmodus
 
@@ -43,8 +43,9 @@ Die Live-Abnahme mit echten Konten hängt von App-Registrierung, erlaubter lokal
 
 ### Daten und Betrieb
 
-- **Import:** Das erste Arbeitsblatt oder die CSV-Kopfzeile enthält `day,metric,value,status,currency`. `day` ist ISO-Datum. `status` ist optional und wird aus dem Vorhandensein eines Werts abgeleitet. Mögliche Statuswerte sind `observed`, `missing`, `pending`, `restricted` und `unavailable`. Bei `revenue` ist ein Währungscode erforderlich. Gültige Metrikschlüssel stehen in [model.ts](src/shared/model.ts). Formular und Export verwenden dieselben Kennzahlen.
-- **Automatisierung:** Zeitpläne verwenden ganze Tagesintervalle und UTC-Stunden. Kundenregeln übersteuern Gruppenregeln, diese übersteuern globale Regeln. Verpasste Berichte werden standardmäßig archiviert und der jüngste verschickt, sofern SMTP und Empfänger eingerichtet sind. Modi für manuelle Freigabe, Archivieren, Versand aller Berichte und Überspringen stehen zur Verfügung.
+- **Import:** Wähle den Ziel-Account und eine CSV- oder XLSX-Datei mit Spaltennamen in der ersten Zeile. Ordne im Datumsformat ISO (`2026-12-01`) oder TT.MM.JJJJ (`01.12.2026`) erfasste Tage sowie Kennzahlspalten wie `Aufrufe` und `Likes` zu. Alternativ unterstützen die Spalten `day,metric,value,status,currency` je Zeile eine einzelne Kennzahl. Gültige Schlüssel stehen in [model.ts](src/shared/model.ts). Mögliche Statuswerte sind `observed`, `missing`, `pending`, `restricted` und `unavailable`. Erlöse brauchen einen Währungscode. Zahlen können einen Dezimalpunkt oder ein Dezimalkomma enthalten. Leere Felder in Kennzahlspalten bleiben unberücksichtigt und 0 wird importiert. Die Prüfung speichert erst nach Auswahl von **Daten übernehmen** und nur bei fehlerfreien Zeilen.
+- **Berichte:** Unter **Vergleich anpassen** lassen sich Zeitraum und Vergleichskunde, Plattform oder Account festlegen. PDFs zeigen Wert und Abdeckung für beide Zeiträume. Ohne abweichende Auswahl dient der gleich lange Vorzeitraum als Basis. Automatische Berichte berechnen den Vorzeitraum bei jedem Lauf neu.
+- **Automatisierung:** Zeitpläne verwenden ganze Tagesintervalle und eine lokale Stunde in der gewählten Zeitzone. Neue Zeitpläne schlagen `Europe/Berlin` vor. Bestehende Regeln behalten UTC bis zur Änderung der Zeitzone. Überspringt die Zeitumstellung eine Uhrzeit, verschiebt sich der Termin um die Dauer der Umstellung nach hinten. Bei einer doppelt vorkommenden Uhrzeit gilt der erste Termin. Berichtszeiträume richten sich nach dem Kalendertag der Regel. Kundenregeln übersteuern Gruppenregeln, diese übersteuern globale Regeln. Verpasste Berichte werden standardmäßig archiviert und der jüngste verschickt, sofern SMTP und Empfänger eingerichtet sind. Modi für manuelle Freigabe, Archivieren, Versand aller Berichte und Überspringen stehen zur Verfügung.
 - **Backup:** Die exportierte SQLite-Kopie enthält Historie, Assets und PDFs. Zugangsdaten sind ausgespart. Für die Wiederherstellung den laufenden Server zuerst stoppen und den Befehl unten ausführen. Die bisherige Datenbank wird gesichert. Automatisierungen starten nach einer Wiederherstellung pausiert. Verbindungen anschließend neu autorisieren.
 
 ```sh

@@ -18,7 +18,7 @@ export function checkRange(query: z.infer<typeof scope>) {
     && start <= end && Date.parse(end) - Date.parse(start) <= 366 * 86400000);
 }
 export const reportOptions = scope.extend({
-  title: name, metrics: z.array(metric).min(1).max(10), chart: z.enum(['area','bar','donut']),
+  title: name, metrics: z.array(metric).min(1).max(Object.keys(metrics).length), chart: z.enum(['area','bar','donut']),
   color, language: z.enum(['de','en']), layout: z.enum(['standard','compact']),
 }).refine(checkRange, 'Invalid date range');
 export const row = z.object({

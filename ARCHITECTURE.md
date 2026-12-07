@@ -4,7 +4,7 @@
 
 Ein TypeScript-Paket enthält den React-Client, den lokalen Fastify-Prozess und gemeinsam verwendete Verträge unter `src/`. Die Datenbank verwendet `node:sqlite` aus Node 24 und SQL-Migrationen, damit für Windows kein separates natives npm-Datenbankmodul gebaut werden muss. Recharts rendert das Dashboard. PDFKit zeichnet Berichte und Diagramme lokal, und die Vorschau zeigt das erzeugte PDF. Dadurch entfällt Chromium als Abhängigkeit der Auslieferung.
 
-Der Code setzt die Einzelplatzgrenze mit einem Arbeitsbereich und einer lokalen Betreiberkennung um. Rollen, Benutzersitzungen und sichere Bereitstellung im Netzwerk sind Ausbauphasen. Der Scheduler nutzt SQLite, einen einzelnen Prozess und feste UTC-Tagesintervalle. Die folgenden Abschnitte beschreiben den fachlichen Entwurf. Ausbauschritte wie granularere Zeitpläne, differenzierte Berechtigungen und erweiterte Plattformberichte bleiben Teil der Roadmap.
+Der Code setzt die Einzelplatzgrenze mit einem Arbeitsbereich und einer lokalen Betreiberkennung um. Rollen, Benutzersitzungen und sichere Bereitstellung im Netzwerk sind Ausbauphasen. Der Scheduler nutzt SQLite und einen einzelnen Prozess. Regeln wiederholen sich an Kalendertagen ihrer Zeitzone. Fälligkeiten werden als UTC-Zeitpunkte gespeichert. Die folgenden Abschnitte beschreiben den fachlichen Entwurf. Ausbauschritte wie granularere Zeitpläne, differenzierte Berechtigungen und erweiterte Plattformberichte bleiben Teil der Roadmap.
 
 ## 1. Tech-Stack
 

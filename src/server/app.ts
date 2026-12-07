@@ -12,20 +12,32 @@ import { SecretStore } from './secrets.ts';
 import { Connectors, ProviderError, supportedProviders } from './connectors.ts';
 import { archiveReport, makePdf } from './reports.ts';
 import { saveBackup } from './backup.ts';
-import { exportRows, readImport } from './files.ts';
-import { Automation, inheritedRule, nextDue, ruleList } from './automation.ts';
+import { exportRows, inspectImport, readImport } from './files.ts';
+import { Automation, inheritedRule, ruleList, type Rule } from './automation.ts';
+import { nextDue } from './schedule.ts';
 import { color, httpUrl, id, logo, metric, name, platform, reportOptions, row, scope, checkRange } from './validation.ts';
-import { catchupModes, dashboardRange, today, type Account, type Customer, type ReportOptions } from '../shared/model.ts';
+import { catchupModes, dashboardRange, observationFields, today, type Account, type Customer, type ReportOptions } from '../shared/model.ts';
 
 const payload = <T>(schema: z.ZodType<T>, value: unknown): T => schema.parse(value);
 const publicRoot = resolve('dist/web');
 const identifier = z.object({ id });
 const credentials = z.object({clientId:name,clientSecret:z.string().min(1).max(500),redirect:httpUrl.optional(),
   graphVersion:z.string().regex(/^v\d{2}\.\d$/).optional(),monetary:z.boolean().default(false),demographics:z.boolean().default(false)});
+const timeZone = z.string().max(80).regex(/^[A-Za-z][A-Za-z0-9/_+.-]*$/).refine(value => {
+  try { new Intl.DateTimeFormat('en',{timeZone:value}); return true; }
+  catch { return false; }
+},'Use a valid IANA time zone');
 const ruleBody = z.object({kind:z.enum(['reports','sync','backup']),scope:z.enum(['global','group','customer']),
   target:z.string().max(120),enabled:z.boolean(),hour:z.number().int().min(0).max(23),every:z.number().int().min(1).max(90),
-  mode:z.enum(catchupModes),templateId:id.optional(),recipients:z.array(z.email()).max(15)});
+  mode:z.enum(catchupModes),templateId:id.optional(),recipients:z.array(z.email()).max(15),timeZone:timeZone.optional()});
 const fileType = z.enum(['csv','xlsx']);
+const importFile = z.object({format:fileType,data:z.base64().max(6_000_000)});
+const column = z.number().int().min(0).max(127);
+const importMapping = z.discriminatedUnion('mode',[
+  z.object({mode:z.literal('long'),columns:z.partialRecord(z.enum(observationFields),column)}),
+  z.object({mode:z.literal('wide'),day:column,columns:z.partialRecord(metric.exclude(['engagement']),column),
+    currency:z.string().regex(/^[A-Z]{3}$/).optional()}),
+]);
 
 interface Options { database?: string; data?: string; key?: string; port?: number; demo?: boolean; timer?: boolean; assets?: boolean }
 export async function makeApp(options: Options = {}) {
@@ -177,14 +189,21 @@ export async function makeApp(options: Options = {}) {
     addObservations(db,[{...value,source:'manual'}]);
     return {ok:true};
   });
+  app.post('/api/import/columns',async request => {
+    const file = payload(importFile,request.body);
+    try { return {columns:await inspectImport(Buffer.from(file.data,'base64'),file.format)}; }
+    catch { throw new ProviderError(400,'Cannot read CSV/XLSX header. Verify file type and size.'); }
+  });
   app.post('/api/import',async request => {
-    const value = payload(z.object({accountId:id,format:fileType,data:z.base64().max(6_000_000),commit:z.boolean().default(false)}),request.body);
+    const value = payload(importFile.extend({accountId:id,mapping:importMapping.optional(),commit:z.boolean().default(false)}),request.body);
     requireAccount(value.accountId);
+    let result: Awaited<ReturnType<typeof readImport>>;
     try {
-      const result = await readImport(Buffer.from(value.data,'base64'),value.format,value.accountId);
-      if (value.commit && !result.errors.length) addObservations(db,result.items);
-      return {count:result.count,errors:result.errors.slice(0,100),preview:result.items.slice(0,8),committed:value.commit && !result.errors.length};
-    } catch { throw new ProviderError(400,'Cannot read CSV/XLSX. Verify file type, column names and size.'); }
+      result = await readImport(Buffer.from(value.data,'base64'),value.format,value.accountId,value.mapping);
+    } catch { throw new ProviderError(400,'Cannot read CSV/XLSX. Verify file type, column assignments and size.'); }
+    const committed = value.commit && !result.errors.length && result.count > 0;
+    if (committed) addObservations(db,result.items);
+    return {count:result.count,errors:result.errors.slice(0,100),preview:result.items.slice(0,8),committed};
   });
   app.get('/api/export',async (request,reply) => {
     const format = payload(z.object({format:fileType,accountId:id.optional()}),request.query);
@@ -272,8 +291,14 @@ export async function makeApp(options: Options = {}) {
     if (value.scope === 'group' && !target) throw new ProviderError(400,'Choose a customer group');
     if (value.kind === 'reports' && !db.prepare("SELECT 1 FROM templates WHERE workspace='local' AND id=?").get(value.templateId ?? ''))
       throw new ProviderError(400,'Choose a report template');
-    const before = db.prepare("SELECT id FROM rules WHERE workspace='local' AND kind=? AND scope=? AND target=?").get(value.kind,value.scope,target);
-    const rule = {...value,target,id:String(before?.id ?? randomUUID()),next:nextDue(new Date(),value.hour),activated:new Date().toISOString()};
+    const stored = db.prepare("SELECT payload FROM rules WHERE workspace='local' AND kind=? AND scope=? AND target=?").get(value.kind,value.scope,target);
+    const before = stored ? JSON.parse(String(stored.payload)) as Rule : undefined;
+    const zone = value.timeZone ?? before?.timeZone ?? 'UTC';
+    const sameSchedule = before && before.hour === value.hour && before.every === value.every && before.enabled === value.enabled
+      && (before.timeZone ?? 'UTC') === zone;
+    const now = new Date();
+    const rule:Rule = {...value,target,timeZone:zone,id:before?.id ?? randomUUID(),
+      next:sameSchedule ? before.next : nextDue(now,value.hour,zone),activated:now.toISOString()};
     db.prepare(`INSERT INTO rules VALUES (?,'local',?,?,?,?) ON CONFLICT(workspace,kind,scope,target)
       DO UPDATE SET payload=excluded.payload`).run(rule.id,rule.kind,rule.scope,rule.target,JSON.stringify(rule));
     return {id:rule.id};

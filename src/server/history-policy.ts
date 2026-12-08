@@ -10,6 +10,14 @@ export const youtubeDailyMetrics = {
 export const youtubeBatchDays = 366;
 export const instagramBatchDays = 30;
 
+// These YouTube metrics are non-negative additive counts in the basic channel reports.
+export const youtubeTotalMetrics = {
+  views:'views',likes:'likes',comments:'comments',shares:'shares',watchMinutes:'estimatedMinutesWatched',
+  subscribersGained:'subscribersGained',
+} as const;
+export type YouTubeTotalMetric = keyof typeof youtubeTotalMetrics;
+export const isYouTubeTotalMetric = (metric:Metric):metric is YouTubeTotalMetric => Object.hasOwn(youtubeTotalMetrics,metric);
+
 export function creationDay(account:Pick<Account,'platform'|'createdAt'>) {
   if (!account.createdAt) return undefined;
   return account.platform === 'YouTube' ? scheduledDay(account.createdAt,'America/Los_Angeles') : account.createdAt.slice(0,10);
@@ -24,6 +32,12 @@ export function dailyHistory(platform:Platform, now = new Date()) {
     const date = now.toISOString().slice(0,10);
     return {start:dayOffset(date,-90),end:dayOffset(date,-1),pendingFrom:dayOffset(date,-1)};
   }
+}
+
+export function youtubeVerificationRange(account:Account,period:Period,bounds = dailyHistory('YouTube')!,created = creationDay(account)) {
+  if (account.platform !== 'YouTube' || !account.externalId || !created || period.end >= bounds.pendingFrom) return;
+  const start = created > period.start ? created : period.start;
+  if (start >= bounds.start && start <= period.end) return {start,end:period.end};
 }
 
 export function providerMetrics(platform:Platform, monetary = true):Observation['metric'][] {

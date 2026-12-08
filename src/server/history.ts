@@ -4,8 +4,10 @@ import { type Account, type HistoryProgress, type Metric, type Observation, type
 import { comparisonPeriod, dateWindows, periodDays, type Period } from '../shared/periods.ts';
 import { analysisScopes } from './analysis.ts';
 import { ProviderError, type Connectors } from './connectors.ts';
-import { creationDay, dailyHistory, limitHistory, instagramBatchDays, youtubeBatchDays } from './history-policy.ts';
+import { creationDay, dailyHistory, isYouTubeTotalMetric, limitHistory, instagramBatchDays, youtubeBatchDays,
+  youtubeVerificationRange } from './history-policy.ts';
 import { addObservations } from './store.ts';
+import { pendingYouTubeTotals, saveYouTubeTotals } from './youtube-verification.ts';
 
 type HistoryMetric = Observation['metric'];
 type Task = {account:Account;range:Period;metrics:HistoryMetric[]};
@@ -18,6 +20,7 @@ export class HistoryBackfill {
   #connectors:Connectors;
   #runs = new Map<string,Run>();
   #retry = new Map<string,number>();
+  #verificationRetry = new Map<string,number>();
   #recent = new Map<string,number>();
   #queue = Promise.resolve();
   #stopped = false;
@@ -40,6 +43,7 @@ export class HistoryBackfill {
     for (const [id,run] of this.#runs) if (run.finished && run.finished+recentDelay < now) this.#runs.delete(id);
     for (const [id,expires] of this.#recent) if (expires <= now) this.#recent.delete(id);
     for (const [account,expires] of this.#retry) if (expires <= now) this.#retry.delete(account);
+    for (const [account,expires] of this.#verificationRetry) if (expires <= now) this.#verificationRetry.delete(account);
     const existing = [...this.#runs.values()].find(run => run.key === key && !run.finished);
     if (existing) return existing;
     const progress:HistoryProgress = {id:randomUUID(),status:'queued',total:0,completed:0,failed:0};
@@ -73,6 +77,7 @@ export class HistoryBackfill {
           progress.failed++;
         } finally { progress.completed++; }
       }
+      if (!this.#stopped) await this.#verify(query,progress,metrics);
     }).catch(() => { progress.failed++; }).finally(() => {
       progress.status = 'done';
       delete progress.current;
@@ -81,6 +86,32 @@ export class HistoryBackfill {
     this.#queue = run.ready;
     this.#runs.set(progress.id,run);
     return run;
+  }
+
+  async #verify(query:Query,progress:HistoryProgress,requested?:Metric[]) {
+    const metrics = (requested ?? this.#connectors.historyMetrics('YouTube')).filter(isYouTubeTotalMetric);
+    if (!metrics.length) return;
+    const {accounts,comparison} = analysisScopes(this.#db,query);
+    for (const [selection,period] of [[accounts,query],[comparison,comparisonPeriod(query)]] as const) {
+      for (const account of selection) {
+        if (this.#stopped) return;
+        if (this.#retry.has(account.id) || this.#verificationRetry.has(account.id)
+          || (account.connectionStatus !== 'connected' && account.connectionStatus !== 'error')) continue;
+        const range = youtubeVerificationRange(account,period);
+        if (!range) continue;
+        const missing = pendingYouTubeTotals(this.#db,account.id,range,metrics);
+        if (!missing.length) continue;
+        progress.total++;
+        progress.current = {account:account.connectionLabel || account.handle,...range};
+        try {
+          const totals = await this.#connectors.youtubeTotals(account.id,range,missing);
+          if (totals) saveYouTubeTotals(this.#db,account.id,range,totals);
+        } catch {
+          this.#verificationRetry.set(account.id,Date.now()+recentDelay);
+          progress.failed++;
+        } finally { progress.completed++; }
+      }
+    }
   }
 
   #plan(query:Query,requested?:Metric[]):Task[] {
@@ -123,7 +154,7 @@ export class HistoryBackfill {
 
   #scheduleGaps(tasks:Task[],account:Account,range:Period,metrics:HistoryMetric[]) {
     const checked = new Set(this.#db.prepare(`SELECT day FROM observations WHERE accountId=? AND day BETWEEN ? AND ?
-      AND (status='observed' OR (source='api' AND status='unavailable')) AND metric IN (${metrics.map(() => '?').join(',')})
+      AND (status='observed' OR (source='api' AND status IN ('unavailable','notReturned'))) AND metric IN (${metrics.map(() => '?').join(',')})
       GROUP BY day HAVING COUNT(DISTINCT metric)=?`).all(account.id,range.start,range.end,...metrics,metrics.length).map(row => row.day));
     const batchDays = account.platform === 'YouTube' ? youtubeBatchDays : instagramBatchDays;
     let task:Task|undefined;

@@ -19,7 +19,7 @@ export const metrics = {
 export type Metric = keyof typeof metrics;
 export type Chart = 'area' | 'bar' | 'donut';
 export const defaults: Metric[] = ['views', 'likes', 'comments', 'shares'];
-export const statuses = ['observed', 'missing', 'pending', 'restricted', 'unavailable'] as const;
+export const statuses = ['observed', 'missing', 'pending', 'restricted', 'unavailable', 'notReturned'] as const;
 export type Status = typeof statuses[number];
 export type Source = 'api' | 'import' | 'manual' | 'demo';
 export interface Customer { id: string; name: string; group: string; logo: string | null; color: string; demo: number; email: string }
@@ -64,7 +64,7 @@ export interface Summary {
   limitation?: 'mixedCurrency' | 'nonAdditive';
   comparisonLimitation?: 'accountLifetime';
   coverage: { observed: number; expected: number; missing: number; pending: number; restricted: number; unavailable: number;
-    beforeCreation:number; zeroDays:number };
+    beforeCreation:number; zeroDays:number; notReturned:number; totalVerified?:boolean };
   sources: Source[];
 }
 export interface MonthSummary {
@@ -87,8 +87,9 @@ export interface ReportOptions extends Query {
 }
 export interface ReportTemplate extends ReportOptions { id: string }
 export interface Report { id: string; title: string; start: string; end: string; created: string; delivery: string; customerIds?: string[] }
+export const incompleteTotal = (coverage:Summary['coverage']) => coverage.observed < coverage.expected && !coverage.totalVerified;
 export const isPartialValue = (value:number|null|undefined, coverage:Summary['coverage']|undefined) =>
-  value != null && !!coverage && coverage.observed < coverage.expected;
+  value != null && !!coverage && incompleteTotal(coverage);
 export const reportTitle = (language:Language) => language === 'de' ? 'Social-Media-Bericht' : 'Social Media Report';
 export const dayOffset = (day: string, offset: number) => new Date(Date.parse(day + 'T00:00:00Z') + offset * 86400000).toISOString().slice(0, 10);
 export const today = () => new Date().toISOString().slice(0, 10);

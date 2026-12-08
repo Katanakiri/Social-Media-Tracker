@@ -224,7 +224,7 @@ test('history and reports backfill missing daily views without replacing lifetim
   assert.equal(after.summary.views.value,114);
   assert.equal(after.summary.views.coverage.observed,29);
   assert.equal(after.summary.views.coverage.pending,4);
-  assert.equal(after.summary.views.coverage.unavailable,2555);
+  assert.equal(after.summary.views.coverage.notReturned,2555);
   assert.equal(after.summary.views.coverage.missing,0);
   assert.equal(after.summary.views.difference,null);
   assert.equal((await call('/contents?'+new URLSearchParams(chosen))).json().items[0].views,1909);

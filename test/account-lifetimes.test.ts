@@ -74,7 +74,7 @@ test('YouTube stores the official channel creation time and excludes earlier day
   const before = (await analyze(earlier)).summary.views;
   assert.equal(before.value,null);
   assert.deepEqual(before.coverage,{expected:0,observed:0,beforeCreation:periodDays(earlier.start,earlier.end),
-    missing:0,pending:0,restricted:0,unavailable:0,zeroDays:0});
+    missing:0,pending:0,restricted:0,unavailable:0,zeroDays:0,notReturned:0});
   assert.equal((await call('/accounts/'+id+'/sync','POST',earlier)).statusCode,200);
   assert.equal(snapshotCalls,1);
   assert.deepEqual(historyRequests,[]);
@@ -125,7 +125,7 @@ test('mixed customer reports count each account from creation and compare matchi
   const scope = {customerGroup:'Studios',start:'2026-01-01',end:'2026-01-06'};
   const mixed = await analyze(scope);
   assert.deepEqual(mixed.summary.views.coverage,{observed:6,expected:8,beforeCreation:4,zeroDays:1,
-    missing:0,pending:1,unavailable:1,restricted:0});
+    missing:0,pending:1,unavailable:1,restricted:0,notReturned:0});
   assert.equal(mixed.summary.views.value,40);
   assert.equal(isPartialValue(mixed.summary.views.value,mixed.summary.views.coverage),true);
   assert.deepEqual(mixed.summary.views.daily,{days:3,expected:5,value:10});

@@ -6,7 +6,8 @@ import { dateWindows, periodDays, type Period } from '../shared/periods.ts';
 import { addObservations, transaction } from './store.ts';
 import { scheduledDay } from './schedule.ts';
 import type { SecretStore } from './secrets.ts';
-import { creationDay, dailyHistory, limitHistory, providerMetrics, instagramBatchDays, youtubeBatchDays, youtubeDailyMetrics, youtubeReportingLagDays } from './history-policy.ts';
+import { creationDay, dailyHistory, limitHistory, providerMetrics, instagramBatchDays, youtubeBatchDays, youtubeDailyMetrics,
+  youtubeTotalMetrics, type YouTubeTotalMetric } from './history-policy.ts';
 
 export const supportedProviders = ['YouTube','Instagram','TikTok','Facebook'] as const;
 export type Provider = typeof supportedProviders[number];
@@ -43,6 +44,8 @@ const graph = (config: AppCredentials) => 'https://graph.facebook.com/' + (confi
 const isMeta = (platform: Provider) => platform === 'Instagram' || platform === 'Facebook';
 const creationTimestamp = z.iso.datetime({offset:true}).transform(value => new Date(value).toISOString());
 const channelEndpoint = 'https://www.googleapis.com/youtube/v3/channels';
+const analyticsEndpoint = 'https://youtubeanalytics.googleapis.com/v2/reports';
+type YouTubeRows = {columnHeaders?:Array<{name:string}>;rows?:Array<Array<number|string|null>>};
 
 function endpoint(base: string, params: Record<string,string> = {}) {
   const url = new URL(base);
@@ -137,10 +140,9 @@ async function youtube(accountId: string, asset: Asset, token: Token, start: str
   const period = limitHistory({start:created && created > start ? created : start,end},{...bounds,end:providerDay});
   if (period.start !== start || period.end !== end) data.history = 'limited';
   const known = {...youtubeDailyMetrics,estimatedRevenue:'revenue'} as const;
-  type Response = {columnHeaders?: Array<{name: keyof typeof known | 'day'}>; rows?: Array<Array<number|string>>};
   const query = async (range:Period, keys: Array<keyof typeof known>, currency = '') => {
     const {start,end} = range;
-    const {body} = await request<Response>(endpoint('https://youtubeanalytics.googleapis.com/v2/reports',{
+    const {body} = await request<YouTubeRows>(endpoint(analyticsEndpoint,{
       ids:'channel==' + asset.id, startDate:start, endDate:end, dimensions:'day', metrics:keys.join(','), sort:'day',
       maxResults:String(periodDays(start,end)), ...(currency ? {currency} : {}),
     }),auth);
@@ -154,7 +156,7 @@ async function youtube(accountId: string, asset: Asset, token: Token, start: str
       for (const {metric,index} of selection) {
         const value = metricNumber(row?.[index]);
         result.push({accountId,day,metric,value,currency,source:'api',
-          status:value !== null ? 'observed' : day >= recent ? 'pending' : 'unavailable'});
+          status:value !== null ? 'observed' : day >= recent ? 'pending' : index < 0 || dayIndex < 0 ? 'unavailable' : 'notReturned'});
       }
     }
     return result;
@@ -167,7 +169,7 @@ async function youtube(accountId: string, asset: Asset, token: Token, start: str
   }
   if (config.demographics && !historical && period.start <= period.end) {
     try {
-      const {body} = await request<Response>(endpoint('https://youtubeanalytics.googleapis.com/v2/reports',{
+      const {body} = await request<YouTubeRows>(endpoint(analyticsEndpoint,{
         ids:'channel==' + asset.id, startDate:period.start, endDate:period.end, dimensions:'ageGroup,gender', metrics:'viewerPercentage',
       }),auth);
       data.audience = (body.rows ?? []).flatMap(([age,gender,percentage]) => typeof age === 'string' && typeof gender === 'string'
@@ -541,6 +543,32 @@ export class Connectors {
       ON CONFLICT(workspace,name) DO UPDATE SET payload=excluded.payload`).run('cooldown:' + provider,String(error.retryAt));
   }
 
+  async youtubeTotals(accountId:string,range:Period,metrics:YouTubeTotalMetric[]) {
+    if (this.#running.has(accountId) || this.#cooldown('YouTube') > Date.now()) return;
+    const config = this.#config('YouTube');
+    const connection = this.#secrets.get<Connection>('account:'+accountId);
+    if (!connection) return;
+    this.#running.add(accountId);
+    try {
+      const {data} = await this.#authorized(accountId,'YouTube',config,connection,token => request<YouTubeRows>(endpoint(analyticsEndpoint,{
+        ids:'channel=='+connection.asset.id,startDate:range.start,endDate:range.end,metrics:metrics.map(metric => youtubeTotalMetrics[metric]).join(','),
+      }),bearer(token.access_token)));
+      const {columnHeaders,rows} = data.body;
+      const columns = columnHeaders?.map(column => column.name) ?? [];
+      const knownColumns = new Set<string>(metrics.map(metric => youtubeTotalMetrics[metric]));
+      const row = rows?.length === 1 && columns.every(name => knownColumns.has(name)) && new Set(columns).size === columns.length
+        ? rows[0] : undefined;
+      return metrics.map(metric => {
+        const index = columns.indexOf(youtubeTotalMetrics[metric]);
+        const value = row?.[index];
+        return {metric,value:typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null};
+      });
+    } catch (error) {
+      this.#saveCooldown('YouTube',error);
+      throw error;
+    } finally { this.#running.delete(accountId); }
+  }
+
   async sync(accountId: string, platform: Platform, start = dayOffset(today(),-30), end = dayOffset(today(),-1),
     {historical = false,refreshExisting = false,metrics}:{historical?:boolean;refreshExisting?:boolean;metrics?:Observation['metric'][]} = {}) {
     const probe = this.#creationProbes.get(accountId);
@@ -567,14 +595,14 @@ export class Connectors {
     }
     let savedObservations = 0;
     const completed = new Set<string>();
-    const refreshFrom = dayOffset(today(),-youtubeReportingLagDays-1);
+    const refreshFrom = dailyHistory('YouTube')!.pendingFrom;
     const batch:DailyBatch = async ({start,end},keys,currency,load) => {
       const signature = [start,end,currency,...keys].join('|');
       if (completed.has(signature)) return;
       if (progress) progress.current = {account:connection.asset.label,start,end};
       if (!refreshExisting && end < refreshFrom) {
         const count = this.#db.prepare(`SELECT COUNT(*) AS count FROM observations
-          WHERE accountId=? AND day BETWEEN ? AND ? AND source='api' AND status IN ('observed','unavailable') AND currency=?
+          WHERE accountId=? AND day BETWEEN ? AND ? AND source='api' AND status IN ('observed','unavailable','notReturned') AND currency=?
           AND metric IN (${keys.map(() => '?').join(',')})`).get(accountId,start,end,currency,...keys)?.count;
         if (count === periodDays(start,end)*keys.length) {
           completed.add(signature);

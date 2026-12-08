@@ -252,7 +252,8 @@ export function DataPage({state,t,lang,operate}:Props) {
         <label>{t('Datum','Date')}<input type="date" name="day" defaultValue={dayOffset(today(),-1)} required/></label>
         <label>{t('Wert','Value')}<input type="number" step="any" min="0" name="value"/></label>
         <label>Status<select name="status">{statuses.map((status,index) => <option key={status} value={status}>{[
-          t('Erfasst','Observed'),t('Fehlend','Missing'),t('Ausstehend','Pending'),t('Eingeschränkt','Restricted'),t('Nicht verfügbar','Unavailable')][index]}</option>)}</select></label>
+          t('Erfasst','Observed'),t('Fehlend','Missing'),t('Ausstehend','Pending'),t('Eingeschränkt','Restricted'),t('Nicht verfügbar','Unavailable'),
+          t('Ohne Tageswert','No daily value')][index]}</option>)}</select></label>
         {metric === 'revenue' && <label>{t('Währung','Currency')}<input name="currency" defaultValue="EUR" pattern="[A-Za-z]{3}" required/></label>}
         <button className="button primary wide">{t('Speichern','Save')}</button>
       </form>

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { dayOffset, today, type Observation } from '../shared/model.ts';
 
 const workspace = 'local';
-export const databaseVersion = 4;
+export const databaseVersion = 5;
 const migration = `
   CREATE TABLE workspaces(id TEXT PRIMARY KEY, actor TEXT NOT NULL);
   INSERT INTO workspaces VALUES ('local','operator');
@@ -82,6 +82,16 @@ export function openStore(path: string) {
       PRAGMA user_version=3;`);
     if (version < 4) db.exec(`ALTER TABLE accounts ADD COLUMN createdAt TEXT;
       PRAGMA user_version=4;`);
+    if (version < 5) db.exec(`
+      CREATE TABLE youtube_totals(
+        accountId TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        start TEXT NOT NULL, end TEXT NOT NULL, metric TEXT NOT NULL, value REAL, checkedAt INTEGER NOT NULL,
+        PRIMARY KEY(accountId,start,end,metric)
+      ) WITHOUT ROWID;
+      UPDATE observations SET status='notReturned'
+        WHERE source='api' AND status='unavailable' AND accountId IN (SELECT id FROM accounts WHERE platform='YouTube')
+        AND metric IN ('views','likes','comments','shares','watchMinutes','retention','subscribersGained','revenue');
+      PRAGMA user_version=5;`);
   });
   return db;
 }

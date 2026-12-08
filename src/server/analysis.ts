@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { dayOffset, metrics, type Account, type Analysis, type Metric, type Observation, type Query, type Summary } from '../shared/model.ts';
+import { dayOffset, incompleteTotal, metrics, type Account, type Analysis, type Metric, type Observation, type Query, type Summary } from '../shared/model.ts';
 import { comparisonPeriod, dateWindows, monthPeriods, periodDays, yearPeriods, type Period } from '../shared/periods.ts';
-import { creationDay, dailyHistory, supportedHistoryMetric } from './history-policy.ts';
+import { creationDay, dailyHistory, isYouTubeTotalMetric, supportedHistoryMetric, youtubeVerificationRange } from './history-policy.ts';
+import { youtubeTotalEvidence } from './youtube-verification.ts';
 
 const sourceOrder = { manual: 4, api: 3, import: 2, demo: 1 };
 
@@ -128,12 +129,12 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     }
   }
 
-  function window(selected: Account[], metric: Metric, start: string, end: string): Window {
+  function window(selected: Account[], metric: Metric, start: string, end: string, verifyTotals = false): Window {
     const currencies = new Set<string>();
     const sources = new Set<Observation['source']>();
     const isStock = metrics[metric][2] === 'stock';
     const requestedDays = isStock ? 1 : periodDays(start,end);
-    const coverage: Coverage = { observed:0,expected:0,missing:0,pending:0,restricted:0,unavailable:0,beforeCreation:0,zeroDays:0 };
+    const coverage: Coverage = { observed:0,expected:0,missing:0,pending:0,restricted:0,unavailable:0,beforeCreation:0,zeroDays:0,notReturned:0 };
     const dailyValues = metrics[metric][2] === 'flow' ? new Map<string,{sum:number;count:number}>() : undefined;
     const activeIds:string[] = [];
     const activeStarts:string[] = [];
@@ -141,6 +142,7 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     let engagementInteractions = 0;
     let engagementViews = 0;
     let mixedCurrency = false;
+    let verifiedDays = 0;
     for (const account of selected) {
       const index = observations.get(account.id);
       const bounds = availability.get(account.id);
@@ -169,6 +171,12 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
       }
       const fallback = (day:string) => unavailable || bounds && metric !== 'followers' && day < bounds.start ? 'unavailable'
         : bounds && metric !== 'followers' && day >= bounds.pendingFrom ? 'pending' : 'missing';
+      const state = (row:Observation|undefined,day:string) => {
+        const defaultStatus = fallback(day);
+        if (!row || row.status === 'missing' || bounds && account.platform === 'YouTube' && row.source === 'api'
+          && row.status === 'pending' && defaultStatus === 'missing') return defaultStatus;
+        return row.status;
+      };
       if (metric === 'engagement') {
         for (const [day] of sliceDays(index?.get('views'),from,end,false)) {
           const values = engagementKeys.map(key => index?.get(key)?.rows.get(day)?.get(''));
@@ -180,19 +188,24 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
             engagementViews += values[0]!.value!;
             engagementInteractions += values.slice(1).reduce((sum, row) => sum + row!.value!, 0);
             for (const row of values) sources.add(row!.source);
-          } else coverage[gap && gap.status !== 'missing' ? gap.status : defaultStatus]++;
+          } else coverage[state(gap,day)]++;
         }
         continue;
       }
+      let observedHere = 0, notReturnedHere = 0, subtotal = 0;
+      let apiOnly = true;
       for (const [day, stored] of sliceDays(index?.get(metric),from,end,isStock)) {
         const values = [...stored.values()];
         const present = values.filter(item => item.status === 'observed');
         if (present.length > 1) mixedCurrency = true;
         const row = present[0] ?? values[0];
-        const defaultStatus = fallback(day);
-        coverage[defaultStatus]--;
-        coverage[row && row.status !== 'missing' ? row.status : defaultStatus]++;
+        coverage[fallback(day)]--;
+        coverage[state(row,day)]++;
+        if (row?.status === 'notReturned' && row.source === 'api') notReturnedHere++;
         if (row?.status === 'observed') {
+          observedHere++;
+          subtotal += row.value!;
+          apiOnly &&= row.source === 'api' && row.currency === '' && present.length === 1;
           total += row.value!;
           sources.add(row.source);
           currencies.add(row.currency);
@@ -205,10 +218,20 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
           }
         }
       }
+      if (verifyTotals && notReturnedHere && observedHere+notReturnedHere === expectedHere && apiOnly && isYouTubeTotalMetric(metric)
+        && Number.isSafeInteger(subtotal)) {
+        const range = youtubeVerificationRange(account,{start,end},bounds,created);
+        if (range && youtubeTotalEvidence(db,account.id,range,metric)?.value === subtotal) {
+          verifiedDays += notReturnedHere;
+          sources.add('api');
+          currencies.add('');
+        }
+      }
     }
     const nonAdditive = (metric === 'reach' || metric === 'retention') && activeIds.length > 1;
     const limitation = mixedCurrency || currencies.size > 1 ? 'mixedCurrency' : nonAdditive ? 'nonAdditive' : undefined;
-    const value = !coverage.observed || limitation ? null
+    if (verifiedDays && coverage.observed+verifiedDays === coverage.expected && !limitation) coverage.totalVerified = true;
+    const value = (!coverage.observed && !coverage.totalVerified) || limitation ? null
       : metric === 'engagement' ? (engagementViews > 0 ? engagementInteractions / engagementViews * 100 : null) : total;
     activeStarts.sort();
     const applicableDays = activeStarts.length ? periodDays(activeStarts[0],end) : 0;
@@ -224,8 +247,8 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
   }
 
   const keys = Object.keys(metrics) as Metric[];
-  const forMetric = (selected: Account[], key: Metric, basis = selected, explicitComparison=false) => summarize(window(selected,key,query.start,query.end),
-    window(basis,key,compareStart,compareEnd),explicitComparison);
+  const forMetric = (selected: Account[], key: Metric, basis = selected, explicitComparison=false) => summarize(window(selected,key,query.start,query.end,true),
+    window(basis,key,compareStart,compareEnd,true),explicitComparison);
   const explicitComparison = !!(query.compareAccountId || query.compareCustomerId || query.comparePlatform);
   const summary = Object.fromEntries(keys.map(key => [key, forMetric(accounts,key,comparison,explicitComparison)])) as Analysis['summary'];
   const series: Analysis['series'] = [];
@@ -238,8 +261,8 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     series.push(point);
   }
   const byPlatform = [...new Set(accounts.map(account => account.platform))].flatMap(name => {
-    const current = window(accounts.filter(account => account.platform === name),'views',query.start,query.end);
-    return current.coverage.expected ? [{name,value:current.value,complete:current.coverage.expected === current.coverage.observed}] : [];
+    const current = window(accounts.filter(account => account.platform === name),'views',query.start,query.end,true);
+    return current.coverage.expected ? [{name,value:current.value,complete:!incompleteTotal(current.coverage)}] : [];
   });
   const years = yearPeriods(query);
   const periods = (years ?? monthPeriods(query)).map(({start,end}) => ({

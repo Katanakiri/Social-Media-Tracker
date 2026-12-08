@@ -297,17 +297,18 @@ test('YouTube refills delayed days and renews persisted authorization after rest
   const metric = (day:string,key:string) => ({...instance.db.prepare('SELECT value,status FROM observations WHERE accountId=? AND day=? AND metric=?').get(account,day,key)});
   assert.deepEqual(metric(range.start,'views'),{value:50,status:'observed'});
   assert.deepEqual(metric(range.start,'likes'),{value:0,status:'observed'});
-  assert.deepEqual(metric(range.end,'views'),{value:null,status:'unavailable'});
+  assert.deepEqual(metric(range.end,'views'),{value:null,status:'notReturned'});
   const rule = await call('/automations','PUT',{kind:'sync',scope:'customer',target:customer,enabled:true,
     hour:9,every:1,mode:'archive',recipients:[],timeZone:'UTC'});
   assert.equal(rule.statusCode,200,rule.body);
 
   await instance.app.close();
   const priorVersion = new DatabaseSync(join(data,'tracker.sqlite'));
-  try { priorVersion.exec('ALTER TABLE accounts DROP COLUMN createdAt; PRAGMA user_version=3'); }
+  try { priorVersion.exec(`ALTER TABLE accounts DROP COLUMN createdAt; DROP TABLE youtube_totals;
+    UPDATE observations SET status='unavailable' WHERE status='notReturned'; PRAGMA user_version=3`); }
   finally { priorVersion.close(); }
   instance = await makeApp({data,assets:false});
-  assert.equal(instance.db.prepare('PRAGMA user_version').get()?.user_version,4);
+  assert.equal(instance.db.prepare('PRAGMA user_version').get()?.user_version,5);
   const state = (await call('/state')).json();
   assert.equal(state.customers[0].email,'reports@example.org');
   assert.equal(state.customers[0].group,'Local group');
@@ -315,6 +316,7 @@ test('YouTube refills delayed days and renews persisted authorization after rest
   assert.equal(state.connectors.YouTube,true);
   assert.equal((await call('/automations')).json().rules[0].id,rule.json().id);
   assert.deepEqual(metric(range.start,'views'),{value:50,status:'observed'});
+  assert.deepEqual(metric(range.end,'views'),{value:null,status:'notReturned'});
 
   t.mock.timers.setTime(Date.parse('2026-12-07T09:01:00Z'));
   await instance.automation.tick();

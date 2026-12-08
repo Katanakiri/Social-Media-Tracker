@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 import { accountList, analyze } from './analysis.ts';
-import { dailyBaseline, isPartialValue, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
+import { dailyBaseline, incompleteTotal, isPartialValue, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
 import { metricTrend } from '../shared/periods.ts';
 import { transaction } from './store.ts';
 
@@ -170,11 +170,14 @@ function coverageText(coverage:Summary['coverage'],t:Translate,detail=false) {
   return detail ? t('Abdeckung','Coverage')+' '+ratio : ratio+' '+t('erfasst','covered');
 }
 
-function gapText({expected,missing,pending,restricted,unavailable,beforeCreation,zeroDays}:Summary['coverage'], t:Translate) {
+function gapText({expected,missing,pending,restricted,unavailable,beforeCreation,zeroDays,notReturned,totalVerified}:Summary['coverage'], t:Translate) {
   const gaps: Array<[number,string]> = [[missing,t('fehlend','missing')],[pending,t('ausstehend','pending')],
     [restricted,t('eingeschränkt','restricted')],[unavailable,t('nicht verfügbar','unavailable')],
+    [notReturned,t('ohne Tageswert','with no daily value')],
     [expected ? beforeCreation : 0,t('vor Erstellung','before creation')],[zeroDays,t('mit Wert 0','with recorded zero')]];
-  return gaps.filter(([count]) => count).map(([count,label]) => count+' '+label).join('  ·  ');
+  const details = gaps.filter(([count]) => count).map(([count,label]) => count+' '+label);
+  if (totalVerified) details.unshift(t('Summe bestätigt','Total verified'));
+  return details.join('  ·  ');
 }
 
 export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise<Buffer> {
@@ -218,13 +221,12 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
   text(doc,t('VERGLEICHSZEITRAUM','COMPARISON PERIOD'),compareX,118,sectionWidth,{size:8,color:'#aebdd6',bold:true});
   text(doc,compareName,compareX,131,sectionWidth,{size:10,color:'#ffffff',bold:true});
   text(doc,analysis.query.compareStart+'  –  '+analysis.query.compareEnd,compareX,148,sectionWidth,{size:10,color:'#dbe3f1'});
-  const partial = options.metrics.some(metric => {
-    const coverage = analysis.summary[metric].coverage;
-    return coverage.observed < coverage.expected;
-  });
+  const partial = options.metrics.some(metric => incompleteTotal(analysis.summary[metric].coverage));
+  const verified = options.metrics.some(metric => analysis.summary[metric].coverage.totalVerified);
   const excluded = options.metrics.some(metric => analysis.summary[metric].coverage.beforeCreation);
   const notes = [
     partial && t('Unvollständige Datenabdeckung im gewählten Zeitraum','Incomplete data coverage in the selected period'),
+    !partial && verified && t('YouTube hat Summen trotz lückenhafter Tageswerte bestätigt','YouTube totals verified with gaps in daily values'),
     excluded && t('Tage vor Accounterstellung sind ausgeschlossen','Days before account creation are excluded'),
   ].filter(Boolean);
   if (notes.length) text(doc,notes.join('  ·  '),x,165,width,{size:8,color:partial ? '#f8d49a' : '#dbe3f1',bold:true});
@@ -251,6 +253,8 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       ? 'Ø '+metricValue(stat.daily.value,metric,stat.currency,number)+t(' / Tag',' / day') : '';
     const coverage = coverageText(stat.coverage,t);
     text(doc,[average,coverage].filter(Boolean).join('  ·  '),left+12,top+56,cardWidth-24,{size:8,color:muted});
+    if (stat.coverage.totalVerified && !compact) text(doc,t('Summe durch YouTube bestätigt','Total verified by YouTube'),
+      left+12,top+68,cardWidth-24,{size:8,color:muted});
   });
   const chartY = cardsY + Math.ceil(cards.length/2)*(cardHeight+spacing)+12;
   const [firstChart,...moreCharts] = selectedCharts(analysis,options);

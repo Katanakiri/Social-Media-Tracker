@@ -46,10 +46,12 @@ export function Coverage({stat,t,previous=false}:{stat?:Summary;t:Translate;prev
   const complete = coverage.expected === coverage.observed;
   const gaps: Array<[number,string]> = [[coverage.missing,t('fehlend','missing')],[coverage.pending,t('ausstehend','pending')],
     [coverage.restricted,t('eingeschränkt','restricted')],[coverage.unavailable,t('nicht verfügbar','unavailable')],
+    [coverage.notReturned,t('ohne Tageswert','with no daily value')],
     [coverage.beforeCreation,t('vor Accounterstellung','before account creation')],[coverage.zeroDays,t('mit Wert 0','with recorded zero')]];
   const limitation = !previous && stat?.limitation === 'mixedCurrency' ? t('mehrere Währungen','multiple currencies')
     : !previous && stat?.limitation === 'nonAdditive' ? t('keine Gesamtsumme','no combined total') : '';
-  const detail = [...gaps.filter(([count]) => count).map(([count,label]) => count+' '+label),limitation].filter(Boolean).join(' · ');
+  const verified = coverage.totalVerified ? t('Summe durch YouTube bestätigt','Total verified by YouTube') : '';
+  const detail = [verified,...gaps.filter(([count]) => count).map(([count,label]) => count+' '+label),limitation].filter(Boolean).join(' · ');
   return <span className={'coverage '+(complete ? '' : 'partial')} title={detail || t('Vollständige Datenabdeckung','Complete data coverage')}>
     <i/>{coverage.observed}/{coverage.expected} {t('erfasst','covered')}{detail && ' · '+detail}</span>;
 }

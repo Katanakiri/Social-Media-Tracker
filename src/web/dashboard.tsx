@@ -162,8 +162,8 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
         <div className="chart-note"><Coverage stat={data?.summary[active]} t={t}/>
           {!!data?.summary[active].sources.length && <span>{t('Quellen','Sources')}: {data.summary[active].sources.map(source => sourceLabel(source,lang)).join(', ')}</span>}
           {baseline !== null && hasSeries && <span className="baseline-key">{t('Vergleich Ø / Tag','Comparison avg / day')} · {format(baseline,lang)}</span>}
-          {data?.summary[active].previousCoverage && <span>{t('Vergleich','Comparison')}: {shortDate(data.query.compareStart!,lang)} – {shortDate(data.query.compareEnd!,lang)}
-            {' · '}{data.summary[active].previousCoverage.observed}/{data.summary[active].previousCoverage.expected} {t('erfasst','covered')}</span>}</div>
+          {data && <span>{t('Vergleich','Comparison')} · {shortDate(data.query.compareStart!,lang)} – {shortDate(data.query.compareEnd!,lang)}
+            {' · '}<Coverage stat={data.summary[active]} t={t} previous/></span>}</div>
       </section>
       <section className="panel distribution">
         <div className="panel-title"><div><h2>{t('Plattform-Mix','Platform mix')}</h2><p>{t('Anteil an erfassten Aufrufen','Share of recorded views')}</p></div><CircleHelp size={17} className="muted"><title>{t('Plattformen zählen Aufrufe unterschiedlich.','Platforms count views differently.')}</title></CircleHelp></div>
@@ -180,8 +180,8 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
     </div>
     {data && <section className="panel accounts-overview comparison-panel">
       <div className="panel-title"><div><h2>{t('Tagesdurchschnitt im Vergleich','Compare daily averages')}</h2>
-        <p>{t('Gezählt werden Tage mit einem Wert für jeden ausgewählten Account.',
-          'A day counts when all selected accounts have a value for that metric.')}</p></div></div>
+        <p>{t('Ein Tag zählt, wenn für jeden zu diesem Zeitpunkt bestehenden Account ein Wert vorliegt.',
+          'A day counts when a value is recorded for every selected account that existed on that day.')}</p></div></div>
       <div className="table-scroll"><table><thead><tr><th>{t('Kennzahl','Metric')}</th>
         <th>{t('Ausgewählter Zeitraum','Selected period')}<small>{data.query.start} – {data.query.end}</small></th>
         <th>{t('Vergleichszeitraum','Comparison period')}<small>{data.query.compareStart} – {data.query.compareEnd}</small></th>
@@ -191,9 +191,11 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
           return <tr key={metric}><td><b>{metricLabel(metric,lang)}</b></td>
             {([stat.daily,stat.previousDaily] as const).map((average,index) => <td key={index}>
               <b>{average?.value != null ? format(average.value,lang) + ' ' + ((index ? stat.previousCurrency : stat.currency) || '') : '—'}</b>
-              <small>{average?.days ?? 0}/{average?.expected ?? 0} {t('Tage erfasst','days covered')}</small>
+              <small>{average?.expected ? `${average.days}/${average.expected} `+t('Tage erfasst','days covered')
+                : ((index ? stat.previousCoverage : stat.coverage).beforeCreation ? t('Vor Accounterstellung','Before account creation') : t('Keine Daten','No data'))}</small>
             </td>)}
-            <td>{stat.dailyDifference == null ? <small>{t('Keine belastbare Änderung','No reliable change')}</small> : <>
+            <td>{stat.dailyDifference == null ? <small>{stat.comparisonLimitation
+              ? t('Account-Bestand geändert','Account lineup changed') : t('Keine belastbare Änderung','No reliable change')}</small> : <>
               <b className={stat.dailyDifference >= 0 ? 'positive' : 'negative'}>{stat.dailyDifference > 0 ? '+' : ''}{format(stat.dailyDifference,lang)}</b>
               {stat.dailyChange !== null && <small>{stat.dailyChange > 0 ? '+' : ''}{format(stat.dailyChange,lang)}%</small>}</>}</td>
           </tr>;

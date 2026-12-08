@@ -4,7 +4,7 @@ import { type Account, type HistoryProgress, type Metric, type Observation, type
 import { comparisonPeriod, dateWindows, periodDays, type Period } from '../shared/periods.ts';
 import { analysisScopes } from './analysis.ts';
 import { ProviderError, type Connectors } from './connectors.ts';
-import { dailyHistory, limitHistory, instagramBatchDays, youtubeBatchDays } from './history-policy.ts';
+import { creationDay, dailyHistory, limitHistory, instagramBatchDays, youtubeBatchDays } from './history-policy.ts';
 import { addObservations } from './store.ts';
 
 type HistoryMetric = Observation['metric'];
@@ -44,6 +44,9 @@ export class HistoryBackfill {
     if (existing) return existing;
     const progress:HistoryProgress = {id:randomUUID(),status:'queued',total:0,completed:0,failed:0};
     const run:Run = {key,progress,ready:this.#queue.then(async () => {
+      if (this.#stopped) return;
+      const {accounts,comparison} = analysisScopes(this.#db,query);
+      progress.metadataUpdated = await this.#connectors.fillAccountCreationDates([...accounts,...comparison].map(account => account.id));
       if (this.#stopped) return;
       const tasks = this.#plan(query,metrics);
       progress.total = tasks.length;
@@ -99,6 +102,8 @@ export class HistoryBackfill {
       const metrics = this.#connectors.historyMetrics(account.platform).filter(metric => !wants || wants.has(metric));
       if (!metrics.length) continue;
       const bounds = dailyHistory(account.platform)!;
+      const created = creationDay(account);
+      if (created && created > bounds.start) bounds.start = created;
       periods.sort((a,b) => a.start.localeCompare(b.start));
       if (periods[1] && periodDays(periods[0].end,periods[1].start) <= 2) {
         const later = periods.pop()!;

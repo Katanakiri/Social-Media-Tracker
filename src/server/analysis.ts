@@ -1,13 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { dayOffset, metrics, type Account, type Analysis, type Metric, type Observation, type Query, type Summary } from '../shared/model.ts';
 import { comparisonPeriod, dateWindows, monthPeriods, periodDays, yearPeriods, type Period } from '../shared/periods.ts';
-import { dailyHistory, supportedHistoryMetric } from './history-policy.ts';
+import { creationDay, dailyHistory, supportedHistoryMetric } from './history-policy.ts';
 
 const sourceOrder = { manual: 4, api: 3, import: 2, demo: 1 };
 
 export function accountList(db: DatabaseSync, query: Partial<Query> = {}) {
   return db.prepare(`SELECT a.id,a.customerId,a.platform,a.handle,a.demo,a.lastSync,a.connectionStatus,a.connectionError,a.connectionLabel,a.connectionImage,a.externalId,
-    a.quota,c.name AS customer FROM accounts a JOIN customers c ON c.id=a.customerId
+    a.quota,a.createdAt,c.name AS customer FROM accounts a JOIN customers c ON c.id=a.customerId
     WHERE c.workspace='local' AND (?='' OR a.customerId=?) AND (?='' OR c."group"=?) AND (?='' OR a.platform=?) AND (?='' OR a.id=?)
     ORDER BY c.name,a.platform,a.handle`).all(query.customerId ?? '',query.customerId ?? '',query.customerGroup ?? '',query.customerGroup ?? '',
       query.platform ?? '', query.platform ?? '',
@@ -29,34 +29,44 @@ export function analysisScopes(db:DatabaseSync, query:Query) {
 }
 
 export function availablePeriod(db:DatabaseSync, query:Partial<Query>):Period|null {
-  const accounts = selectedAccounts(db,query);
-  const bounds = (sql:string) => {
-    const statement = db.prepare(sql);
-    let start:string|undefined, end:string|undefined;
-    for (const {id} of accounts) {
-      const row = statement.get(id) as {start:string|null;end:string|null};
-      if (row.start && (!start || row.start < start)) start = row.start;
-      if (row.end && (!end || row.end > end)) end = row.end;
+  const observations = db.prepare("SELECT MIN(day) start, MAX(day) end FROM observations WHERE accountId=? AND day>=? AND status='observed'");
+  const contents = db.prepare('SELECT substr(MIN(published),1,10) start, substr(MAX(published),1,10) end FROM contents WHERE accountId=? AND published>=?');
+  let start:string|undefined, end:string|undefined;
+  for (const account of selectedAccounts(db,query)) {
+    const created = creationDay(account);
+    const saved = observations.get(account.id,created ?? '')!;
+    const local = saved.start ? saved : contents.get(account.id,created ?? '')!;
+    const bounds = account.platform === 'YouTube' && created && account.externalId
+      && (account.connectionStatus === 'connected' || account.connectionStatus === 'error') ? dailyHistory(account.platform) : undefined;
+    const first = bounds && created ? (created > bounds.start ? created : bounds.start) : undefined;
+    const candidates = [local, ...(bounds && first && first <= bounds.end ? [{start:first,end:bounds.end}] : [])];
+    for (const range of candidates) {
+      if (typeof range.start === 'string' && (!start || range.start < start)) start = range.start;
+      if (typeof range.end === 'string' && (!end || range.end > end)) end = range.end;
     }
-    return start && end ? {start,end} : null;
-  };
-  return bounds("SELECT MIN(day) start, MAX(day) end FROM observations WHERE accountId=? AND status='observed'")
-    ?? bounds('SELECT substr(MIN(published),1,10) start, substr(MAX(published),1,10) end FROM contents WHERE accountId=?');
+  }
+  return start && end ? {start,end} : null;
 }
 
 type Coverage = Summary['coverage'];
-type Window = Pick<Summary, 'value' | 'currency' | 'coverage' | 'sources' | 'limitation' | 'daily'>;
+type Window = Pick<Summary, 'value' | 'currency' | 'coverage' | 'sources' | 'limitation' | 'daily'>
+  & {activeIds:string[];stableCohort:boolean};
 
 const percentageChange = (difference:number | null, base:number | null) =>
   difference !== null && base !== null && base > 0 ? difference/base*100 : null;
 
-function summarize(window: Window, preceding: Window): Summary {
-  const comparable = window.value !== null && preceding.value !== null && window.currency === preceding.currency
+function summarize(window: Window, preceding: Window, explicitComparison=false): Summary {
+  const {activeIds,stableCohort,...summary} = window;
+  const changedCohort = !explicitComparison && (activeIds.length !== preceding.activeIds.length
+    || activeIds.some((id,index) => id !== preceding.activeIds[index]) || !stableCohort || !preceding.stableCohort);
+  const complete = window.value !== null && preceding.value !== null && window.currency === preceding.currency
     && window.coverage.observed === window.coverage.expected && preceding.coverage.observed === preceding.coverage.expected;
+  const comparable = complete && !changedCohort;
   const difference = comparable ? window.value! - preceding.value! : null;
   const dailyDifference = comparable && window.daily?.value != null && preceding.daily?.value != null
     ? window.daily.value-preceding.daily.value : null;
-  return { ...window, previous: preceding.value, previousCurrency: preceding.currency, previousCoverage: preceding.coverage,
+  return { ...summary, previous: preceding.value, previousCurrency: preceding.currency, previousCoverage: preceding.coverage,
+    comparisonLimitation:complete && changedCohort ? 'accountLifetime' : undefined,
     previousDaily:preceding.daily,dailyDifference,dailyChange:percentageChange(dailyDifference,preceding.daily?.value ?? null),
     difference,change:percentageChange(difference,preceding.value) };
 }
@@ -90,6 +100,7 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
   const observations = new Map<string,Map<Metric,MetricIndex>>();
   const availability = new Map([...accounts,...comparison].map(account => [account.id,
     account.externalId && !account.demo ? dailyHistory(account.platform) : undefined]));
+  const creation = new Map([...accounts,...comparison].map(account => [account.id,creationDay(account)]));
   const snapshot = new Date().toISOString().slice(0,10);
   const load = db.prepare('SELECT * FROM observations WHERE accountId=? AND day BETWEEN ? AND ? ORDER BY day');
   const ranges = [{start:query.start,end:query.end},{start:compareStart,end:compareEnd}].sort((a,b) => a.start.localeCompare(b.start));
@@ -100,7 +111,8 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
   for (const id of new Set([...accounts,...comparison].map(account => account.id))) {
     const index = new Map<Metric,MetricIndex>();
     observations.set(id,index);
-    for (const {start,end} of ranges) for (const row of load.iterate(id,start,end) as unknown as Iterable<Observation>) {
+    const created = creation.get(id);
+    for (const {start,end} of ranges) for (const row of load.iterate(id,created && created > start ? created : start,end) as unknown as Iterable<Observation>) {
       let metric = index.get(row.metric);
       if (!metric) index.set(row.metric,metric = {rows:new Map(),dates:[]});
       let values = metric.rows.get(row.day);
@@ -120,9 +132,11 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     const currencies = new Set<string>();
     const sources = new Set<Observation['source']>();
     const isStock = metrics[metric][2] === 'stock';
-    const expected = selected.length * (isStock ? 1 : periodDays(start,end));
-    const coverage: Coverage = { observed: 0, expected, missing: expected, pending: 0, restricted: 0, unavailable: 0 };
+    const requestedDays = isStock ? 1 : periodDays(start,end);
+    const coverage: Coverage = { observed:0,expected:0,missing:0,pending:0,restricted:0,unavailable:0,beforeCreation:0,zeroDays:0 };
     const dailyValues = metrics[metric][2] === 'flow' ? new Map<string,{sum:number;count:number}>() : undefined;
+    const activeIds:string[] = [];
+    const activeStarts:string[] = [];
     let total = 0;
     let engagementInteractions = 0;
     let engagementViews = 0;
@@ -131,10 +145,18 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
       const index = observations.get(account.id);
       const bounds = availability.get(account.id);
       const isProvider = !!account.externalId && !account.demo;
-      const from = isStock ? end : start;
+      const requestedStart = isStock ? end : start;
+      const created = creation.get(account.id);
+      const from = created && created > requestedStart ? created : requestedStart;
+      const expectedHere = from <= end ? periodDays(from,end) : 0;
+      coverage.beforeCreation += requestedDays-expectedHere;
+      if (!expectedHere) continue;
+      activeIds.push(account.id);
+      activeStarts.push(from);
+      coverage.expected += expectedHere;
+      coverage.missing += expectedHere;
       const unavailable = isProvider && (!supportedHistoryMetric(account.platform,metric)
         || metric === 'followers' && end < snapshot);
-      const expectedHere = isStock ? 1 : periodDays(start,end);
       if (unavailable) {
         coverage.unavailable += expectedHere;
         coverage.missing -= expectedHere;
@@ -148,7 +170,7 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
       const fallback = (day:string) => unavailable || bounds && metric !== 'followers' && day < bounds.start ? 'unavailable'
         : bounds && metric !== 'followers' && day >= bounds.pendingFrom ? 'pending' : 'missing';
       if (metric === 'engagement') {
-        for (const [day] of sliceDays(index?.get('views'),start,end,false)) {
+        for (const [day] of sliceDays(index?.get('views'),from,end,false)) {
           const values = engagementKeys.map(key => index?.get(key)?.rows.get(day)?.get(''));
           const gap = values.find(row => row?.status !== 'observed');
           const defaultStatus = fallback(day);
@@ -162,7 +184,7 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
         }
         continue;
       }
-      for (const [day, stored] of sliceDays(index?.get(metric),start,end,isStock)) {
+      for (const [day, stored] of sliceDays(index?.get(metric),from,end,isStock)) {
         const values = [...stored.values()];
         const present = values.filter(item => item.status === 'observed');
         if (present.length > 1) mixedCurrency = true;
@@ -175,6 +197,7 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
           sources.add(row.source);
           currencies.add(row.currency);
           if (dailyValues) {
+            if (row.value === 0) coverage.zeroDays++;
             const point = dailyValues.get(day) ?? {sum:0,count:0};
             point.sum += row.value!;
             point.count++;
@@ -183,20 +206,28 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
         }
       }
     }
-    const nonAdditive = (metric === 'reach' || metric === 'retention') && selected.length > 1;
+    const nonAdditive = (metric === 'reach' || metric === 'retention') && activeIds.length > 1;
     const limitation = mixedCurrency || currencies.size > 1 ? 'mixedCurrency' : nonAdditive ? 'nonAdditive' : undefined;
     const value = !coverage.observed || limitation ? null
       : metric === 'engagement' ? (engagementViews > 0 ? engagementInteractions / engagementViews * 100 : null) : total;
-    const completeDays = dailyValues && [...dailyValues.values()].filter(point => point.count === selected.length);
-    const daily = completeDays ? {days:completeDays.length,expected:periodDays(start,end),
+    activeStarts.sort();
+    const applicableDays = activeStarts.length ? periodDays(activeStarts[0],end) : 0;
+    let activeCount = 0;
+    const completeDays = dailyValues && [...dailyValues].sort(([a],[b]) => a.localeCompare(b)).flatMap(([day,point]) => {
+      while (activeCount < activeStarts.length && activeStarts[activeCount] <= day) activeCount++;
+      return point.count === activeCount ? [point] : [];
+    });
+    const daily = completeDays ? {days:completeDays.length,expected:applicableDays,
       value:!limitation && completeDays.length ? completeDays.reduce((sum,point) => sum+point.sum,0)/completeDays.length : null} : null;
-    return { value, currency: currencies.size === 1 && !mixedCurrency ? [...currencies][0] : '', coverage, sources: [...sources], limitation,daily };
+    const stableCohort = activeIds.length <= 1 || coverage.expected === applicableDays*activeIds.length;
+    return { value, currency: currencies.size === 1 && !mixedCurrency ? [...currencies][0] : '', coverage, sources: [...sources], limitation,daily,activeIds,stableCohort };
   }
 
   const keys = Object.keys(metrics) as Metric[];
-  const forMetric = (selected: Account[], key: Metric, basis = selected) => summarize(window(selected,key,query.start,query.end),
-    window(basis,key,compareStart,compareEnd));
-  const summary = Object.fromEntries(keys.map(key => [key, forMetric(accounts,key,comparison)])) as Analysis['summary'];
+  const forMetric = (selected: Account[], key: Metric, basis = selected, explicitComparison=false) => summarize(window(selected,key,query.start,query.end),
+    window(basis,key,compareStart,compareEnd),explicitComparison);
+  const explicitComparison = !!(query.compareAccountId || query.compareCustomerId || query.comparePlatform);
+  const summary = Object.fromEntries(keys.map(key => [key, forMetric(accounts,key,comparison,explicitComparison)])) as Analysis['summary'];
   const series: Analysis['series'] = [];
   if (periodDays(query.start,query.end) <= 62) for (const {start:day} of dateWindows(query,1)) {
     const point: Analysis['series'][number] = { day };
@@ -206,9 +237,9 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     }
     series.push(point);
   }
-  const byPlatform = [...new Set(accounts.map(account => account.platform))].map(name => {
+  const byPlatform = [...new Set(accounts.map(account => account.platform))].flatMap(name => {
     const current = window(accounts.filter(account => account.platform === name),'views',query.start,query.end);
-    return { name, value: current.value, complete: current.coverage.expected === current.coverage.observed };
+    return current.coverage.expected ? [{name,value:current.value,complete:current.coverage.expected === current.coverage.observed}] : [];
   });
   const years = yearPeriods(query);
   const periods = (years ?? monthPeriods(query)).map(({start,end}) => ({

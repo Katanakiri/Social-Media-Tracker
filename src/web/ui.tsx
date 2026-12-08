@@ -27,6 +27,7 @@ export function Change({stat,lang,t,perDay=false}:{stat?:Summary;lang:Language;t
   const difference = perDay ? stat?.dailyDifference : stat?.difference;
   const change = perDay ? stat?.dailyChange : stat?.change;
   const prefix = perDay ? 'Ø ' : '';
+  if (stat?.comparisonLimitation) return <span className="missing-text">{t('Account-Bestand geändert','Account lineup changed')}</span>;
   if (change == null) {
     return difference == null ? <span className="missing-text">{t('Kein Vergleich','No comparison')}</span>
       : <span className="change neutral">{prefix}{difference > 0 ? '+' : ''}{format(difference,lang)}</span>;
@@ -38,14 +39,16 @@ export function Change({stat,lang,t,perDay=false}:{stat?:Summary;lang:Language;t
     <Icon size={13}/>{prefix}{up ? '+' : ''}{format(change,lang)}%</span>;
 }
 
-export function Coverage({stat,t}:{stat?:Summary;t:Translate}) {
-  if (!stat || !stat.coverage.expected) return <span className="coverage missing-text">{t('Keine Daten','No data')}</span>;
-  const coverage = stat.coverage;
+export function Coverage({stat,t,previous=false}:{stat?:Summary;t:Translate;previous?:boolean}) {
+  const coverage = previous ? stat?.previousCoverage : stat?.coverage;
+  if (!coverage?.expected) return <span className="coverage missing-text">{coverage?.beforeCreation
+    ? t('Vor Accounterstellung','Before account creation') : t('Keine Daten','No data')}</span>;
   const complete = coverage.expected === coverage.observed;
   const gaps: Array<[number,string]> = [[coverage.missing,t('fehlend','missing')],[coverage.pending,t('ausstehend','pending')],
-    [coverage.restricted,t('eingeschränkt','restricted')],[coverage.unavailable,t('nicht verfügbar','unavailable')]];
-  const limitation = stat.limitation === 'mixedCurrency' ? t('mehrere Währungen','multiple currencies')
-    : stat.limitation === 'nonAdditive' ? t('keine Gesamtsumme','no combined total') : '';
+    [coverage.restricted,t('eingeschränkt','restricted')],[coverage.unavailable,t('nicht verfügbar','unavailable')],
+    [coverage.beforeCreation,t('vor Accounterstellung','before account creation')],[coverage.zeroDays,t('mit Wert 0','with recorded zero')]];
+  const limitation = !previous && stat?.limitation === 'mixedCurrency' ? t('mehrere Währungen','multiple currencies')
+    : !previous && stat?.limitation === 'nonAdditive' ? t('keine Gesamtsumme','no combined total') : '';
   const detail = [...gaps.filter(([count]) => count).map(([count,label]) => count+' '+label),limitation].filter(Boolean).join(' · ');
   return <span className={'coverage '+(complete ? '' : 'partial')} title={detail || t('Vollständige Datenabdeckung','Complete data coverage')}>
     <i/>{coverage.observed}/{coverage.expected} {t('erfasst','covered')}{detail && ' · '+detail}</span>;

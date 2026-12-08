@@ -28,6 +28,7 @@ export interface Account {
   lastSync: string | null; connectionStatus: string | null; connectionError: string | null;
   nextSync?: string | null; quota: string | null; connectionLabel?: string | null;
   externalId?: string | null; connectionImage?: string | null;
+  createdAt?: string | null;
 }
 export interface Observation {
   accountId: string; day: string; metric: Exclude<Metric, 'engagement'>; value: number | null;
@@ -53,6 +54,7 @@ export interface DailyAverage { value: number | null; days: number; expected: nu
 export interface HistoryProgress {
   id: string; status: 'queued'|'running'|'done'; completed:number; total:number; failed:number;
   current?:{account:string;start:string;end:string};
+  metadataUpdated?:boolean;
 }
 export interface Summary {
   value: number | null; previous: number | null; difference: number | null; change: number | null; currency: string;
@@ -60,7 +62,9 @@ export interface Summary {
   daily: DailyAverage | null; previousDaily: DailyAverage | null;
   dailyDifference: number | null; dailyChange: number | null;
   limitation?: 'mixedCurrency' | 'nonAdditive';
-  coverage: { observed: number; expected: number; missing: number; pending: number; restricted: number; unavailable: number };
+  comparisonLimitation?: 'accountLifetime';
+  coverage: { observed: number; expected: number; missing: number; pending: number; restricted: number; unavailable: number;
+    beforeCreation:number; zeroDays:number };
   sources: Source[];
 }
 export interface MonthSummary {
@@ -92,7 +96,7 @@ export const dashboardRange = (): Query => ({ start: dayOffset(today(), -30), en
 export const metricLabel = (metric: Metric, language: Language) => metrics[metric][language === 'de' ? 0 : 1];
 export function dailyBaseline(stat:Summary) {
   const previous = stat.previousDaily;
-  return previous && previous.days === previous.expected && stat.currency === stat.previousCurrency ? previous.value : null;
+  return !stat.comparisonLimitation && previous && previous.days === previous.expected && stat.currency === stat.previousCurrency ? previous.value : null;
 }
 export const sourceLabel = (source: Source, language: Language) => ({
   api:'API', demo:'Demo', import:'Import', manual:language === 'de' ? 'Manuell' : 'Manual',

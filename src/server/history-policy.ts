@@ -1,4 +1,4 @@
-import { dayOffset, type Metric, type Observation, type Platform } from '../shared/model.ts';
+import { dayOffset, type Account, type Metric, type Observation, type Platform } from '../shared/model.ts';
 import { type Period } from '../shared/periods.ts';
 import { scheduledDay } from './schedule.ts';
 
@@ -9,6 +9,11 @@ export const youtubeDailyMetrics = {
 } as const;
 export const youtubeBatchDays = 366;
 export const instagramBatchDays = 30;
+
+export function creationDay(account:Pick<Account,'platform'|'createdAt'>) {
+  if (!account.createdAt) return undefined;
+  return account.platform === 'YouTube' ? scheduledDay(account.createdAt,'America/Los_Angeles') : account.createdAt.slice(0,10);
+}
 
 export function dailyHistory(platform:Platform, now = new Date()) {
   if (platform === 'YouTube') {

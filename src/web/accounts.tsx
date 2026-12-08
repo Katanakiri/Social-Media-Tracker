@@ -403,7 +403,8 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
       <div className="table-scroll"><table><thead><tr><th>Account</th><th>Status</th><th>{t('Letzter Abruf (UTC)','Last sync (UTC)')}</th><th>{t('Nächster Abruf (UTC)','Next sync (UTC)')}</th><th>{t('Aktionen','Actions')}</th></tr></thead><tbody>
         {state.accounts.filter(account => !account.demo).map(account => <tr key={account.id}><td><div className="inline"><ProfileIcon platform={account.platform} photo={account.connectionImage}/>
           <div><b>{account.connectionLabel || account.handle}</b><small>{account.customer} · {account.platform}</small>
-            {account.connectionLabel && account.handle !== account.connectionLabel && <small>{account.handle}</small>}</div></div></td><td>
+            {account.connectionLabel && account.handle !== account.connectionLabel && <small>{account.handle}</small>}
+            {account.createdAt && <small>{t('Erstellt (UTC)','Created (UTC)')} · {account.createdAt.slice(0,10)}</small>}</div></div></td><td>
           <span className={'badge '+(account.connectionStatus === 'connected'?'good':'')}>{connectionStatusLabel(account,t)}</span>
           {account.connectionError && <small className="error-text">{account.connectionError}</small>}
           {account.quota && <small title={account.quota}>{t('API-Auslastung verfügbar','API usage available')}</small>}</td>

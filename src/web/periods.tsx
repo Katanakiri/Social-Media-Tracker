@@ -7,11 +7,10 @@ type DateScope = Pick<Query,'customerId'|'customerGroup'|'platform'|'accountId'>
 type LoadPeriod = (data:FormData) => Promise<Period>;
 
 export async function entirePeriod(scope:DateScope,t:Translate) {
-  const params = new URLSearchParams(Object.entries({customerId:scope.customerId,customerGroup:scope.customerGroup,
-    platform:scope.platform,accountId:scope.accountId}).filter((entry):entry is [string,string] => !!entry[1]));
-  const {period} = await api<{period:Period|null}>('/analysis/available-period?'+params);
-  if (!period) throw new Error(t('Für diese Auswahl sind noch keine historischen Daten gespeichert.',
-    'No historical data has been recorded for this selection yet.'));
+  const {customerId,customerGroup,platform,accountId} = scope;
+  const {period} = await api<{period:Period|null}>('/analysis/available-period','POST',{customerId,customerGroup,platform,accountId});
+  if (!period) throw new Error(t('Für diese Auswahl ist noch kein historischer Zeitraum bekannt.',
+    'No historical period is known for this selection yet.'));
   return period;
 }
 

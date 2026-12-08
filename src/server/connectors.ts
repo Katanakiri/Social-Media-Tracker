@@ -1,11 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
 import { dayOffset, today, type Observation, type Platform, type Content, type HistoryProgress } from '../shared/model.ts';
 import { dateWindows, periodDays, type Period } from '../shared/periods.ts';
 import { addObservations, transaction } from './store.ts';
 import { scheduledDay } from './schedule.ts';
 import type { SecretStore } from './secrets.ts';
-import { dailyHistory, limitHistory, providerMetrics, instagramBatchDays, youtubeBatchDays, youtubeDailyMetrics, youtubeReportingLagDays } from './history-policy.ts';
+import { creationDay, dailyHistory, limitHistory, providerMetrics, instagramBatchDays, youtubeBatchDays, youtubeDailyMetrics, youtubeReportingLagDays } from './history-policy.ts';
 
 export const supportedProviders = ['YouTube','Instagram','TikTok','Facebook'] as const;
 export type Provider = typeof supportedProviders[number];
@@ -13,7 +14,8 @@ export interface AppCredentials { clientId: string; clientSecret: string; apiKey
 interface Token { access_token: string; refresh_token?: string; expires_in?: number; expiresAt?: number }
 type Target = {customerId:string;accountId?:string};
 interface Attempt extends Target { provider: Provider; assetId?: string; verifier: string; redirect: string; expires: number; claimed?: boolean }
-interface Asset { id: string; label: string; photo?:string; handle?:string; accessToken?: string }
+interface Asset { id: string; label: string; photo?:string; handle?:string; accessToken?: string; createdAt?:string }
+interface Connection { token:Token;asset:Asset }
 interface AccountSelection extends Target {provider:Provider;assets:Asset[];token:Token;expires:number}
 type Post = Omit<Content,'id'> & {externalId:string};
 interface SyncData {
@@ -39,6 +41,8 @@ export class ProviderError extends Error {
 const redirectPath = (platform: Provider) => '/api/oauth/callback/' + platform;
 const graph = (config: AppCredentials) => 'https://graph.facebook.com/' + (config.graphVersion || 'v24.0');
 const isMeta = (platform: Provider) => platform === 'Instagram' || platform === 'Facebook';
+const creationTimestamp = z.iso.datetime({offset:true}).transform(value => new Date(value).toISOString());
+const channelEndpoint = 'https://www.googleapis.com/youtube/v3/channels';
 
 function endpoint(base: string, params: Record<string,string> = {}) {
   const url = new URL(base);
@@ -88,10 +92,10 @@ function addMetric(result: SyncData, accountId: string, day: string, metric: Obs
 async function availableAssets(provider: Provider, config: AppCredentials, token: Token): Promise<Asset[]> {
   const auth = bearer(token.access_token);
   if (provider === 'YouTube') {
-    const {body} = await request<{items?: Array<{id:string;snippet:{title:string;customUrl?:string;thumbnails?:{default?:{url?:string}}}}> }>(
-      endpoint('https://www.googleapis.com/youtube/v3/channels',{part:'snippet',mine:'true',maxResults:'50'}),auth);
+    const {body} = await request<{items?: Array<{id:string;snippet:{title:string;customUrl?:string;publishedAt?:string;thumbnails?:{default?:{url?:string}}}}> }>(
+      endpoint(channelEndpoint,{part:'snippet',mine:'true',maxResults:'50'}),auth);
     return (body.items ?? []).map(({id,snippet}) => ({id,label:snippet.title,
-      photo:profilePhoto(snippet.thumbnails?.default?.url),handle:snippet.customUrl}));
+      photo:profilePhoto(snippet.thumbnails?.default?.url),handle:snippet.customUrl,createdAt:creationTimestamp.safeParse(snippet.publishedAt).data}));
   }
   if (provider === 'TikTok') {
     const {body} = await request<{data:{user:{open_id:string;display_name:string;avatar_url?:string}}}>(
@@ -123,13 +127,14 @@ async function availableAssets(provider: Provider, config: AppCredentials, token
 }
 
 async function youtube(accountId: string, asset: Asset, token: Token, start: string, end: string, config: AppCredentials,
-    historical: boolean, batch:DailyBatch, requested?:Observation['metric'][]): Promise<SyncData> {
+    historical: boolean, batch:DailyBatch, requested?:Observation['metric'][],createdAt?:string): Promise<SyncData> {
   const data: SyncData = {observations:[],posts:[]};
   const auth = bearer(token.access_token);
   const providerDay = scheduledDay(new Date().toISOString(),'America/Los_Angeles');
   const bounds = dailyHistory('YouTube')!;
   const recent = bounds.pendingFrom;
-  const period = limitHistory({start,end},{...bounds,end:providerDay});
+  const created = creationDay({platform:'YouTube',createdAt});
+  const period = limitHistory({start:created && created > start ? created : start,end},{...bounds,end:providerDay});
   if (period.start !== start || period.end !== end) data.history = 'limited';
   const known = {...youtubeDailyMetrics,estimatedRevenue:'revenue'} as const;
   type Response = {columnHeaders?: Array<{name: keyof typeof known | 'day'}>; rows?: Array<Array<number|string>>};
@@ -174,7 +179,7 @@ async function youtube(accountId: string, asset: Asset, token: Token, start: str
   if (historical) return data;
 
   const channel = await request<{items?:Array<{statistics?:{subscriberCount?:string;hiddenSubscriberCount?:boolean};
-      contentDetails?:{relatedPlaylists?:{uploads?:string}}}>}>(endpoint('https://www.googleapis.com/youtube/v3/channels',{
+      contentDetails?:{relatedPlaylists?:{uploads?:string}}}>}>(endpoint(channelEndpoint,{
     id:asset.id,part:'statistics,contentDetails',
   }),auth);
   const item = channel.body.items?.[0];
@@ -276,6 +281,8 @@ export class Connectors {
   #selections = new Map<string,AccountSelection>();
   #running = new Set<string>();
   #progress = new Map<string,HistoryProgress>();
+  #creationRetry = new Map<string,number>();
+  #creationProbes = new Map<string,Promise<boolean>>();
   #port: number;
 
   constructor(db: DatabaseSync, secrets: SecretStore, port: number) {
@@ -421,9 +428,10 @@ export class Connectors {
       if (!existing) this.#db.prepare('INSERT INTO accounts (id,customerId,platform,handle) VALUES (?,?,?,?)')
         .run(accountId,target.customerId,provider,(asset.handle || asset.label || provider).slice(0,120));
       this.#secrets.put('account:' + accountId,{token,asset});
-      this.#db.prepare("UPDATE accounts SET externalId=?,connectionLabel=?,connectionImage=?,connectionStatus='connected',connectionError=NULL WHERE id=?")
-        .run(asset.id,asset.label,asset.photo ?? null,accountId);
+      this.#db.prepare(`UPDATE accounts SET externalId=?,connectionLabel=?,connectionImage=?,createdAt=COALESCE(?,createdAt),
+        connectionStatus='connected',connectionError=NULL WHERE id=?`).run(asset.id,asset.label,asset.photo ?? null,asset.createdAt ?? null,accountId);
     });
+    this.#creationRetry.delete(accountId);
     return accountId;
   }
 
@@ -458,17 +466,94 @@ export class Connectors {
     return {...body,expiresAt:body.expires_in ? Date.now()+body.expires_in*1000 : undefined};
   }
 
+  async #authorized<T>(id:string,provider:Provider,config:AppCredentials,connection:Connection,pull:(token:Token)=>Promise<T>) {
+    let renewed = false;
+    const renew = async () => {
+      const refresh = connection.token.refresh_token;
+      if (!refresh) throw new ProviderError(401,'Authorization expired. Reconnect the account.');
+      connection.token = await this.#token(provider,config,{grant_type:'refresh_token',refresh_token:refresh});
+      connection.token.refresh_token ??= refresh;
+      this.#secrets.put('account:'+id,connection);
+      renewed = true;
+    };
+    if (connection.token.expiresAt && connection.token.expiresAt < Date.now()+60000 && (!isMeta(provider) || !connection.asset.accessToken)) {
+      await renew();
+    }
+    try { return {data:await pull(connection.token),renewed}; }
+    catch (error) {
+      if (isMeta(provider) || renewed || !(error instanceof ProviderError) || error.code !== 401) throw error;
+      await renew();
+      return {data:await pull(connection.token),renewed};
+    }
+  }
+
+  async #youtubeCreationDate(accountId:string, asset:Asset, token:Token) {
+    const stored = this.#db.prepare('SELECT createdAt FROM accounts WHERE id=?').get(accountId)?.createdAt;
+    if (typeof stored === 'string') return stored;
+    if ((this.#creationRetry.get(accountId) ?? 0) > Date.now()) return;
+    const {body} = await request<{items?:Array<{id:string;snippet?:{publishedAt?:string}}> }>(
+      endpoint(channelEndpoint,{id:asset.id,part:'snippet',fields:'items(id,snippet(publishedAt))'}),bearer(token.access_token));
+    const value = creationTimestamp.safeParse(body.items?.find(item => item.id === asset.id)?.snippet?.publishedAt).data;
+    if (value) {
+      this.#db.prepare('UPDATE accounts SET createdAt=? WHERE id=? AND externalId=?').run(value,accountId,asset.id);
+      this.#creationRetry.delete(accountId);
+    }
+    else this.#creationRetry.set(accountId,Date.now()+60*60_000);
+    return value;
+  }
+
+  async fillAccountCreationDates(ids:string[]) {
+    let changed = false;
+    const lookup = this.#db.prepare(`SELECT a.id FROM accounts a JOIN customers c ON c.id=a.customerId
+      WHERE a.id=? AND c.workspace='local' AND a.platform='YouTube' AND a.createdAt IS NULL AND a.externalId IS NOT NULL
+      AND a.connectionStatus IN ('connected','error')`);
+    const config = this.#secrets.get<AppCredentials>('provider:YouTube');
+    if (!config) return false;
+    for (const id of new Set(ids)) {
+      const inFlight = this.#creationProbes.get(id);
+      if (inFlight) { changed = await inFlight || changed; continue; }
+      if (this.#cooldown('YouTube') > Date.now()) break;
+      if (this.#running.has(id) || (this.#creationRetry.get(id) ?? 0) > Date.now() || !lookup.get(id)) continue;
+      const connection = this.#secrets.get<Connection>('account:'+id);
+      if (!connection) continue;
+      this.#running.add(id);
+      const probe = this.#authorized(id,'YouTube',config,connection,token => this.#youtubeCreationDate(id,connection.asset,token))
+        .then(({data}) => !!data).catch(error => {
+          this.#saveCooldown('YouTube',error);
+          this.#creationRetry.set(id,Date.now()+15*60_000);
+          return false;
+        }).finally(() => {
+          this.#running.delete(id);
+          this.#creationProbes.delete(id);
+        });
+      this.#creationProbes.set(id,probe);
+      changed = await probe || changed;
+    }
+    return changed;
+  }
+
+  #cooldown(provider:Provider) {
+    return Number(this.#db.prepare("SELECT payload FROM preferences WHERE workspace='local' AND name=?").get('cooldown:' + provider)?.payload ?? 0);
+  }
+
+  #saveCooldown(provider:Provider,error:unknown) {
+    if (error instanceof ProviderError && error.retryAt) this.#db.prepare(`INSERT INTO preferences VALUES ('local',?,?)
+      ON CONFLICT(workspace,name) DO UPDATE SET payload=excluded.payload`).run('cooldown:' + provider,String(error.retryAt));
+  }
+
   async sync(accountId: string, platform: Platform, start = dayOffset(today(),-30), end = dayOffset(today(),-1),
     {historical = false,refreshExisting = false,metrics}:{historical?:boolean;refreshExisting?:boolean;metrics?:Observation['metric'][]} = {}) {
+    const probe = this.#creationProbes.get(accountId);
+    if (probe) await probe;
     if (this.#running.has(accountId)) throw new ProviderError(409,'A sync is already running');
     if (!(supportedProviders as readonly string[]).includes(platform)) throw new ProviderError(400,'No official connector configured');
     const provider = platform as Provider;
     const config = this.#config(provider);
-    const cooldown = this.#db.prepare("SELECT payload FROM preferences WHERE workspace='local' AND name=?").get('cooldown:' + provider);
-    if (Number(cooldown?.payload) > Date.now()) {
-      throw new ProviderError(429,'Provider rate limit until ' + new Date(Number(cooldown?.payload)).toISOString());
+    const cooldown = this.#cooldown(provider);
+    if (cooldown > Date.now()) {
+      throw new ProviderError(429,'Provider rate limit until ' + new Date(cooldown).toISOString());
     }
-    const connection = this.#secrets.get<{token:Token;asset:Asset}>('account:' + accountId);
+    const connection = this.#secrets.get<Connection>('account:' + accountId);
     if (!connection) throw new ProviderError(400,'Authorize this account first');
     this.#running.add(accountId);
     const bounds = !historical && dailyHistory(platform);
@@ -504,30 +589,24 @@ export class Connectors {
       if (progress) progress.completed++;
     };
     try {
-      let renewed = false;
-      const renew = async () => {
-        const refresh = connection.token.refresh_token;
-        if (!refresh) throw new ProviderError(401,'Authorization expired. Reconnect the account.');
-        connection.token = await this.#token(provider,config,{grant_type:'refresh_token',refresh_token:refresh});
-        connection.token.refresh_token ??= refresh;
-        this.#secrets.put('account:' + accountId,connection);
-        renewed = true;
-      };
-      if (connection.token.expiresAt && connection.token.expiresAt < Date.now()+60000 && (!isMeta(provider) || !connection.asset.accessToken)) {
-        await renew();
-      }
       if (historical && (provider === 'TikTok' || provider === 'Facebook'))
         throw new ProviderError(422,'The connected product does not provide these historical snapshots');
-      const pull = () => provider === 'YouTube' ? youtube(accountId,connection.asset,connection.token,start,end,config,historical,batch,metrics)
-        : provider === 'TikTok' ? tiktok(accountId,connection.token)
-        : meta(provider,config,accountId,connection.asset,connection.token,start,end,historical,batch);
-      let data: SyncData;
-      try { data = await pull(); }
-      catch (error) {
-        if (isMeta(provider) || renewed || !(error instanceof ProviderError) || error.code !== 401) throw error;
-        await renew();
-        data = await pull();
-      }
+      const {data,renewed} = await this.#authorized(accountId,provider,config,connection,async token => {
+        if (provider === 'YouTube') {
+          const createdAt = await this.#youtubeCreationDate(accountId,connection.asset,token).catch(error => {
+            if (error instanceof ProviderError && [401,429].includes(error.code)) throw error;
+            this.#creationRetry.set(accountId,Date.now()+15*60_000);
+            return undefined;
+          });
+          if (progress && bounds && createdAt) {
+            const startDay = creationDay({platform,createdAt})!;
+            const period = limitHistory({start:startDay > start ? startDay : start,end},{...bounds,end:dayOffset(bounds.end,1)});
+            progress.total = Math.max(0,Math.ceil(periodDays(period.start,period.end)/youtubeBatchDays))*(config.monetary ? 2 : 1);
+          }
+          return youtube(accountId,connection.asset,token,start,end,config,historical,batch,metrics,createdAt);
+        }
+        return provider === 'TikTok' ? tiktok(accountId,token) : meta(provider,config,accountId,connection.asset,token,start,end,historical,batch);
+      });
       addObservations(this.#db,data.observations);
       const observationCount = savedObservations + data.observations.length;
       const put = this.#db.prepare(`INSERT INTO contents VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
@@ -558,8 +637,7 @@ export class Connectors {
     } catch (error) {
       const message = (error instanceof ProviderError ? error.message : 'Sync failed')
         + (savedObservations ? ` · ${savedObservations} observations saved from completed requests` : '');
-      if (error instanceof ProviderError && error.retryAt) this.#db.prepare(`INSERT INTO preferences VALUES ('local',?,?)
-        ON CONFLICT(workspace,name) DO UPDATE SET payload=excluded.payload`).run('cooldown:' + provider,String(error.retryAt));
+      this.#saveCooldown(provider,error);
       this.#db.prepare('UPDATE accounts SET connectionStatus=?,connectionError=? WHERE id=?')
         .run(error instanceof ProviderError && error.code === 401 ? 'reauthorize' : 'error',message,accountId);
       this.#db.prepare("INSERT INTO sync_logs VALUES (?,?,?,'error',?)").run(randomUUID(),accountId,new Date().toISOString(),message);

@@ -59,7 +59,7 @@ function App() {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       void fetchHistory(query,undefined,setHistoryProgress,controller.signal).then(result => {
-        if (result?.total && !controller.signal.aborted) setVersion(value => value+1);
+        if ((result?.metadataUpdated || result?.total) && !controller.signal.aborted) setVersion(value => value+1);
       }).catch(() => {
         if (!controller.signal.aborted) setHistoryProgress({id:'',status:'done',total:0,completed:0,failed:1});
       });

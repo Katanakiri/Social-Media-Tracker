@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { dayOffset, today, type Observation } from '../shared/model.ts';
 
 const workspace = 'local';
-export const databaseVersion = 3;
+export const databaseVersion = 4;
 const migration = `
   CREATE TABLE workspaces(id TEXT PRIMARY KEY, actor TEXT NOT NULL);
   INSERT INTO workspaces VALUES ('local','operator');
@@ -80,6 +80,8 @@ export function openStore(path: string) {
       PRAGMA user_version=2;`);
     if (version < 3) db.exec(`ALTER TABLE accounts ADD COLUMN connectionImage TEXT;
       PRAGMA user_version=3;`);
+    if (version < 4) db.exec(`ALTER TABLE accounts ADD COLUMN createdAt TEXT;
+      PRAGMA user_version=4;`);
   });
   return db;
 }

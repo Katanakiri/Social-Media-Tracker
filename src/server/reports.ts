@@ -164,9 +164,16 @@ function chart(doc:Doc, analysis:Analysis, options:ReportOptions, selection:Repo
   }
 }
 
-function gapText({missing,pending,restricted,unavailable}:Summary['coverage'], t:Translate) {
+function coverageText(coverage:Summary['coverage'],t:Translate,detail=false) {
+  if (!coverage.expected) return coverage.beforeCreation ? t('Vor Accounterstellung','Before account creation') : t('Keine Daten','No data');
+  const ratio = coverage.observed+'/'+coverage.expected;
+  return detail ? t('Abdeckung','Coverage')+' '+ratio : ratio+' '+t('erfasst','covered');
+}
+
+function gapText({expected,missing,pending,restricted,unavailable,beforeCreation,zeroDays}:Summary['coverage'], t:Translate) {
   const gaps: Array<[number,string]> = [[missing,t('fehlend','missing')],[pending,t('ausstehend','pending')],
-    [restricted,t('eingeschränkt','restricted')],[unavailable,t('nicht verfügbar','unavailable')]];
+    [restricted,t('eingeschränkt','restricted')],[unavailable,t('nicht verfügbar','unavailable')],
+    [expected ? beforeCreation : 0,t('vor Erstellung','before creation')],[zeroDays,t('mit Wert 0','with recorded zero')]];
   return gaps.filter(([count]) => count).map(([count,label]) => count+' '+label).join('  ·  ');
 }
 
@@ -211,11 +218,16 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
   text(doc,t('VERGLEICHSZEITRAUM','COMPARISON PERIOD'),compareX,118,sectionWidth,{size:8,color:'#aebdd6',bold:true});
   text(doc,compareName,compareX,131,sectionWidth,{size:10,color:'#ffffff',bold:true});
   text(doc,analysis.query.compareStart+'  –  '+analysis.query.compareEnd,compareX,148,sectionWidth,{size:10,color:'#dbe3f1'});
-  if (options.metrics.some(metric => {
+  const partial = options.metrics.some(metric => {
     const coverage = analysis.summary[metric].coverage;
     return coverage.observed < coverage.expected;
-  })) text(doc,t('Unvollständige Datenabdeckung im gewählten Zeitraum','Incomplete data coverage in the selected period'),
-    x,165,width,{size:8,color:'#f8d49a',bold:true});
+  });
+  const excluded = options.metrics.some(metric => analysis.summary[metric].coverage.beforeCreation);
+  const notes = [
+    partial && t('Unvollständige Datenabdeckung im gewählten Zeitraum','Incomplete data coverage in the selected period'),
+    excluded && t('Tage vor Accounterstellung sind ausgeschlossen','Days before account creation are excluded'),
+  ].filter(Boolean);
+  if (notes.length) text(doc,notes.join('  ·  '),x,165,width,{size:8,color:partial ? '#f8d49a' : '#dbe3f1',bold:true});
 
   text(doc,t('Kennzahlen auf einen Blick','Key metrics at a glance'),x,headerHeight+21,width,{size:17,bold:true,height:23});
   const cards = options.metrics.slice(0,compact ? 4 : 6);
@@ -237,8 +249,7 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
     text(doc,periodValue(stat.value,stat.coverage,metric,stat.currency,number,t),left+12,top+27,cardWidth-24,{size:20,bold:true,height:24});
     const average = stat.daily?.value != null
       ? 'Ø '+metricValue(stat.daily.value,metric,stat.currency,number)+t(' / Tag',' / day') : '';
-    const coverage = stat.coverage.expected > 0
-      ? stat.coverage.observed+'/'+stat.coverage.expected+' '+t('erfasst','covered') : t('Keine Daten','No data');
+    const coverage = coverageText(stat.coverage,t);
     text(doc,[average,coverage].filter(Boolean).join('  ·  '),left+12,top+56,cardWidth-24,{size:8,color:muted});
   });
   const chartY = cardsY + Math.ceil(cards.length/2)*(cardHeight+spacing)+12;
@@ -275,14 +286,13 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       const showDaily = stat.daily !== null;
       const describe = (daily:Summary['daily'], currency:string) => daily && 'Ø '
         + metricValue(daily.value,metric,currency,number)+t(' / Tag',' / day')+'  ·  '+daily.days+'/'+daily.expected+' '+t('Tage','days');
-      const coverage = (observed:number,expected:number) => t('Abdeckung','Coverage')+' '+observed+'/'+expected;
       text(doc,metricLabel(metric,options.language),columns[0],top+7,129,{size:9,bold:true,height:24});
       const sources = stat.sources.map(source => sourceLabel(source,options.language)).join(', ');
       if (sources) text(doc,sources,columns[0],top+31,125,{size:7,color:muted});
       text(doc,periodValue(stat.value,stat.coverage,metric,stat.currency,number,t),columns[1],top+7,121,{size:11,bold:true});
       text(doc,periodValue(stat.previous,stat.previousCoverage,metric,stat.previousCurrency,number,t),columns[2],top+7,123,{size:11,bold:true});
-      text(doc,coverage(stat.coverage.observed,stat.coverage.expected),columns[1],top+23,121,{size:8,color:muted});
-      text(doc,coverage(stat.previousCoverage.observed,stat.previousCoverage.expected),columns[2],top+23,123,{size:8,color:muted});
+      text(doc,coverageText(stat.coverage,t,true),columns[1],top+23,121,{size:8,color:muted});
+      text(doc,coverageText(stat.previousCoverage,t,true),columns[2],top+23,123,{size:8,color:muted});
       if (showDaily) {
         text(doc,describe(stat.daily,stat.currency) ?? '',columns[1],top+36,123,{size:7.5,color:muted});
         text(doc,describe(stat.previousDaily,stat.previousCurrency) ?? '',columns[2],top+36,125,{size:7.5,color:muted});
@@ -292,6 +302,7 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       text(doc,delta(difference,number,difference != null && showDaily ? t(' / Tag',' / day') : ''),columns[3],top+7,90,
         {size:10,bold:true,color:difference == null ? muted : difference < 0 ? '#a92c4c' : '#11724f'});
       if (change != null) text(doc,delta(change,number,'%'),columns[3],top+23,90,{size:8,color:muted});
+      if (stat.comparisonLimitation) text(doc,t('Account-Bestand geändert','Account lineup changed'),columns[3],top+23,90,{size:8,color:muted,height:25});
       const gaps = gapText(stat.coverage,t);
       const previousGaps = gapText(stat.previousCoverage,t);
       const limitation = stat.limitation === 'mixedCurrency' ? t('Mehrere Währungen','Multiple currencies')
@@ -314,8 +325,9 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
         if (index%2 === 0) doc.rect(x,y,width,45).fill(pale);
         text(doc,metricLabel(metric,options.language),x+10,y+9,230,{size:11,bold:true});
         text(doc,periodValue(stat.value,stat.coverage,metric,stat.currency,number,t),x+245,y+9,132,{size:11,bold:true});
-        text(doc,t('Abdeckung','Coverage')+' '+stat.coverage.observed+'/'+stat.coverage.expected,
-          x+383,y+9,126,{size:9,color:muted});
+        text(doc,coverageText(stat.coverage,t,true),x+383,y+9,126,{size:9,color:muted});
+        const gaps = gapText(stat.coverage,t);
+        if (gaps) text(doc,gaps,x+383,y+22,126,{size:7,color:muted,height:21});
         if (stat.daily?.value != null) text(doc,'Ø '+metricValue(stat.daily.value,metric,stat.currency,number)
           +t(' / Tag',' / day'),x+245,y+25,132,{size:9,color:muted});
       });

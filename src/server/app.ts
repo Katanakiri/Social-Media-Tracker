@@ -184,6 +184,11 @@ export async function makeApp(options: Options = {}) {
   });
   app.get('/api/analysis',async request => analyze(db,payload(scope.refine(checkRange),{...dashboardRange(),...(request.query as object)})));
   app.get('/api/analysis/available-period',async request => ({period:availablePeriod(db,payload(accountScope,request.query))}));
+  app.post('/api/analysis/available-period',async request => {
+    const filter = payload(accountScope,request.body);
+    await connectors.fillAccountCreationDates(selectedAccounts(db,filter).map(account => account.id));
+    return {period:availablePeriod(db,filter)};
+  });
   app.post('/api/history',async request => {
     const {metrics:requested,...query} = payload(scope.extend({metrics:z.array(metric).min(1).max(13).optional()}).refine(checkRange),request.body);
     return history.start(query,requested);

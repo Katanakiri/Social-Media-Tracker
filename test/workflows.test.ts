@@ -304,10 +304,10 @@ test('YouTube refills delayed days and renews persisted authorization after rest
 
   await instance.app.close();
   const priorVersion = new DatabaseSync(join(data,'tracker.sqlite'));
-  try { priorVersion.exec('ALTER TABLE accounts DROP COLUMN connectionImage; PRAGMA user_version=2'); }
+  try { priorVersion.exec('ALTER TABLE accounts DROP COLUMN createdAt; PRAGMA user_version=3'); }
   finally { priorVersion.close(); }
   instance = await makeApp({data,assets:false});
-  assert.equal(instance.db.prepare('PRAGMA user_version').get()?.user_version,3);
+  assert.equal(instance.db.prepare('PRAGMA user_version').get()?.user_version,4);
   const state = (await call('/state')).json();
   assert.equal(state.customers[0].email,'reports@example.org');
   assert.equal(state.customers[0].group,'Local group');

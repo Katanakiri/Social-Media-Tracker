@@ -89,8 +89,8 @@ test('YouTube saves completed chunks and skips their covered dates when resuming
     const url = new URL(input);
     if (url.hostname === 'oauth2.googleapis.com') return Response.json({access_token:'fixture-access',expires_in:3600});
     if (url.hostname === 'www.googleapis.com' && url.pathname === '/youtube/v3/channels') {
-      if (!url.searchParams.has('mine')) snapshots++;
-      return Response.json({items:[{id:'sample',snippet:{title:'Sample'}}]});
+      if (url.searchParams.get('part') === 'statistics,contentDetails') snapshots++;
+      return Response.json({items:[{id:'sample',snippet:{title:'Sample',publishedAt:'2019-11-08T12:00:00Z'}}]});
     }
     assert.equal(url.hostname,'youtubeanalytics.googleapis.com');
     const start = url.searchParams.get('startDate')!, end = url.searchParams.get('endDate')!;
@@ -180,6 +180,7 @@ test('history and reports backfill missing daily views without replacing lifetim
     if (url.hostname === 'www.googleapis.com' && url.pathname === '/youtube/v3/channels' && url.searchParams.has('mine')) {
       return Response.json({items:[{id:'sample',snippet:{title:'Sample'}}]});
     }
+    if (url.hostname === 'www.googleapis.com' && url.pathname === '/youtube/v3/channels') return Response.json({items:[]});
     assert.equal(url.hostname,'youtubeanalytics.googleapis.com');
     assert.equal(url.searchParams.get('metrics'),'views');
     assert.ok(canLoad,'Settled historical windows should be reused');

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowDownRight, ArrowUpRight, Facebook, Instagram, Linkedin, Music2, Twitch, Youtube, AtSign, Globe2, X as XIcon } from 'lucide-react';
-import type { Language, Metric, Platform, Summary } from '../shared/model.ts';
+import { isPartialValue, type Language, type Metric, type Platform, type Summary } from '../shared/model.ts';
 
 export type Translate = (de: string, en: string) => string;
 export const colors: Record<Platform,string> = {YouTube:'#fa627b',Instagram:'#a477ed',TikTok:'#31baa9',Facebook:'#668cf0',
@@ -14,7 +14,8 @@ export const shortDate = (value: string, lang: Language) =>
 
 export function amount(stat: Summary | undefined, metric: Metric, lang: Language, compact = false) {
   if (stat?.value == null) return '—';
-  return format(stat.value,lang,compact) + (stat.currency ? ' ' + stat.currency : metric === 'engagement' ? '%' : '');
+  const qualifier = isPartialValue(stat.value,stat.coverage) ? (lang === 'de' ? 'Teilwert ' : 'Partial ') : '';
+  return qualifier + format(stat.value,lang,compact) + (stat.currency ? ' ' + stat.currency : metric === 'engagement' ? '%' : '');
 }
 
 export function PlatformIcon({platform}:{platform:Platform}) {
@@ -84,17 +85,17 @@ export async function fileData(file:File,max = 4_000_000) {
   });
 }
 
-export function useResource<T>(url: string, version: number, enabled = true) {
-  const [state,setState] = useState<{data?:T; loading:boolean; error?:string}>({loading:true});
+export function useResource<T>(url: string, version: number, enabled = true):{data?:T; loading:boolean; error?:string} {
+  const [state,setState] = useState<{url:string;data?:T; loading:boolean; error?:string}>({url,loading:true});
   useEffect(() => {
     if (!enabled) return;
     let current = true;
-    setState(previous => ({...previous,loading:true,error:undefined}));
-    void api<T>(url).then(data => { if (current) setState({data,loading:false}); })
-      .catch(error => { if (current) setState({error:error.message,loading:false}); });
+    setState(previous => ({url,data:previous.url === url ? previous.data : undefined,loading:true}));
+    void api<T>(url).then(data => { if (current) setState({url,data,loading:false}); })
+      .catch(error => { if (current) setState({url,error:error.message,loading:false}); });
     return () => { current = false; };
   },[url,version,enabled]);
-  return state;
+  return state.url === url ? state : {loading:enabled};
 }
 
 export const form = (event:FormEvent<HTMLFormElement>) => { event.preventDefault(); return new FormData(event.currentTarget); };

@@ -1,14 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { dayOffset, today, type Observation, type Platform, type Content } from '../shared/model.ts';
+import { dayOffset, today, type Observation, type Platform, type Content, type HistoryProgress } from '../shared/model.ts';
 import { dateWindows, periodDays, type Period } from '../shared/periods.ts';
 import { addObservations, transaction } from './store.ts';
 import { scheduledDay } from './schedule.ts';
 import type { SecretStore } from './secrets.ts';
+import { dailyHistory, limitHistory, providerMetrics, instagramBatchDays, youtubeBatchDays, youtubeDailyMetrics, youtubeReportingLagDays } from './history-policy.ts';
 
 export const supportedProviders = ['YouTube','Instagram','TikTok','Facebook'] as const;
 export type Provider = typeof supportedProviders[number];
-export const youtubeReportingLagDays = 3;
 export interface AppCredentials { clientId: string; clientSecret: string; apiKey?: string; redirect?: string | null; graphVersion?: string | null; monetary?: boolean; demographics?: boolean }
 interface Token { access_token: string; refresh_token?: string; expires_in?: number; expiresAt?: number }
 type Target = {customerId:string;accountId?:string};
@@ -23,10 +23,6 @@ interface SyncData {
 }
 type DailyBatch = (period:Period, metrics:Observation['metric'][], currency:string,
   load:() => Promise<Observation[]>) => Promise<void>;
-const youtubeBatchDays = 366;
-const instagramBatchDays = 30;
-const instagramHistoryDays = 90;
-const firstYouTubeUpload = '2005-04-23';
 const catalog = {
   YouTube: { authorize:'https://accounts.google.com/o/oauth2/v2/auth', token:'https://oauth2.googleapis.com/token' },
   TikTok: { authorize:'https://www.tiktok.com/v2/auth/authorize/', token:'https://open.tiktokapis.com/v2/oauth/token/' },
@@ -126,15 +122,16 @@ async function availableAssets(provider: Provider, config: AppCredentials, token
   });
 }
 
-async function youtube(accountId: string, asset: Asset, token: Token, start: string, end: string, config: AppCredentials, historical: boolean, batch:DailyBatch): Promise<SyncData> {
+async function youtube(accountId: string, asset: Asset, token: Token, start: string, end: string, config: AppCredentials,
+    historical: boolean, batch:DailyBatch, requested?:Observation['metric'][]): Promise<SyncData> {
   const data: SyncData = {observations:[],posts:[]};
   const auth = bearer(token.access_token);
   const providerDay = scheduledDay(new Date().toISOString(),'America/Los_Angeles');
-  const recent = dayOffset(providerDay,-youtubeReportingLagDays);
-  const period = {start:start < firstYouTubeUpload ? firstYouTubeUpload : start,end:end > providerDay ? providerDay : end};
+  const bounds = dailyHistory('YouTube')!;
+  const recent = bounds.pendingFrom;
+  const period = limitHistory({start,end},{...bounds,end:providerDay});
   if (period.start !== start || period.end !== end) data.history = 'limited';
-  const known = {views:'views',likes:'likes',comments:'comments',shares:'shares',estimatedMinutesWatched:'watchMinutes',
-    averageViewPercentage:'retention',estimatedRevenue:'revenue',subscribersGained:'subscribersGained'} as const;
+  const known = {...youtubeDailyMetrics,estimatedRevenue:'revenue'} as const;
   type Response = {columnHeaders?: Array<{name: keyof typeof known | 'day'}>; rows?: Array<Array<number|string>>};
   const query = async (range:Period, keys: Array<keyof typeof known>, currency = '') => {
     const {start,end} = range;
@@ -152,17 +149,18 @@ async function youtube(accountId: string, asset: Asset, token: Token, start: str
       for (const {metric,index} of selection) {
         const value = metricNumber(row?.[index]);
         result.push({accountId,day,metric,value,currency,source:'api',
-          status:value !== null ? 'observed' : day >= recent ? 'pending' : 'missing'});
+          status:value !== null ? 'observed' : day >= recent ? 'pending' : 'unavailable'});
       }
     }
     return result;
   };
-  const keys = ['views','likes','comments','shares','estimatedMinutesWatched','averageViewPercentage','subscribersGained'] as const;
+  const keys = (Object.keys(youtubeDailyMetrics) as Array<keyof typeof youtubeDailyMetrics>)
+    .filter(key => !requested || requested.includes(known[key]));
   for (const range of dateWindows(period,youtubeBatchDays)) {
-    await batch(range,keys.map(key => known[key]),'',() => query(range,[...keys]));
-    if (config.monetary) await batch(range,['revenue'],'EUR',() => query(range,['estimatedRevenue'],'EUR'));
+    if (keys.length) await batch(range,keys.map(key => known[key]),'',() => query(range,keys));
+    if (config.monetary && (!requested || requested.includes('revenue'))) await batch(range,['revenue'],'EUR',() => query(range,['estimatedRevenue'],'EUR'));
   }
-  if (config.demographics && period.start <= period.end) {
+  if (config.demographics && !historical && period.start <= period.end) {
     try {
       const {body} = await request<Response>(endpoint('https://youtubeanalytics.googleapis.com/v2/reports',{
         ids:'channel==' + asset.id, startDate:period.start, endDate:period.end, dimensions:'ageGroup,gender', metrics:'viewerPercentage',
@@ -224,27 +222,28 @@ async function meta(provider: 'Instagram' | 'Facebook', config: AppCredentials, 
   const base = graph(config) + '/' + encodeURIComponent(asset.id);
   const auth = bearer(asset.accessToken ?? token.access_token);
   if (provider === 'Instagram') {
-    const {body,response} = await request<{followers_count?:number}>(
-      endpoint(base,{fields:'followers_count'}),auth);
-    data.quota = response.headers.get('x-app-usage')?.slice(0,300) ?? undefined;
-    if (!historical) addMetric(data,accountId,today(),'followers',body.followers_count);
-    const latest = dayOffset(today(),-1), earliest = dayOffset(today(),-instagramHistoryDays);
-    const period = {start:start < earliest ? earliest : start,end:end > latest ? latest : end};
+    const bounds = dailyHistory(provider)!;
+    const period = limitHistory({start,end},bounds);
     if (period.start !== start || period.end !== end) data.history = 'limited';
     for (const range of dateWindows(period,instagramBatchDays)) {
       await batch(range,['reach'],'',async () => {
-        const {body:insights} = await request<{data?:Array<{values?:Array<{value?:number;end_time:string}>}>}>(
+        const {body:insights,response} = await request<{data?:Array<{values?:Array<{value?:number;end_time:string}>}>}>(
           endpoint(base + '/insights',{metric:'reach',period:'day',since:range.start,until:dayOffset(range.end,1)}),auth);
-        const rows:Observation[] = [];
+        data.quota = response.headers.get('x-app-usage')?.slice(0,300) ?? data.quota;
+        const values = new Map<string,number>();
         for (const item of insights.data ?? []) for (const point of item.values ?? []) {
           const day = dayOffset(point.end_time.slice(0,10),-1);
           const value = metricNumber(point.value);
-          if (day >= range.start && day <= range.end && value !== null) rows.push({accountId,day,metric:'reach',value,currency:'',status:'observed',source:'api'});
+          if (day >= range.start && day <= range.end && value !== null) values.set(day,value);
         }
-        return rows;
+        return [...dateWindows(range,1)].map(({start:day}) => ({accountId,day,metric:'reach',value:values.get(day) ?? null,
+          currency:'',status:values.has(day) ? 'observed' : day >= bounds.pendingFrom ? 'pending' : 'unavailable',source:'api'}));
       });
     }
     if (historical) return data;
+    const {body,response} = await request<{followers_count?:number}>(endpoint(base,{fields:'followers_count'}),auth);
+    data.quota = response.headers.get('x-app-usage')?.slice(0,300) ?? data.quota;
+    addMetric(data,accountId,today(),'followers',body.followers_count);
     const {body:media} = await request<{data?:Array<{id:string;caption?:string;media_product_type?:string;media_type?:string;
       timestamp:string;permalink?:string;like_count?:number;comments_count?:number}>}>(
       endpoint(base + '/media',{fields:'id,caption,media_type,media_product_type,timestamp,permalink,like_count,comments_count',limit:'50'}),auth);
@@ -276,6 +275,7 @@ export class Connectors {
   #attempts = new Map<string,Attempt>();
   #selections = new Map<string,AccountSelection>();
   #running = new Set<string>();
+  #progress = new Map<string,HistoryProgress>();
   #port: number;
 
   constructor(db: DatabaseSync, secrets: SecretStore, port: number) {
@@ -285,6 +285,10 @@ export class Connectors {
   }
 
   configured(provider: Provider) { return !!this.#secrets.get<AppCredentials>('provider:' + provider); }
+  historyMetrics(platform:Platform) {
+    const config = this.#secrets.get<AppCredentials>('provider:'+platform);
+    return config ? providerMetrics(platform,!!config.monetary) : [];
+  }
   settings(provider:Provider) {
     const stored: Partial<AppCredentials> = this.#secrets.get<AppCredentials>('provider:'+provider) ?? {};
     const {clientSecret,apiKey,...settings} = stored;
@@ -302,6 +306,7 @@ export class Connectors {
     }
   }
   isSyncing(accountId: string) { return this.#running.has(accountId); }
+  syncProgress(accountId:string) { return this.#progress.get(accountId) ?? null; }
 
   #redirect(provider:Provider, custom?:string|null) {
     const redirect = custom || 'http://127.0.0.1:' + this.#port + redirectPath(provider);
@@ -454,7 +459,7 @@ export class Connectors {
   }
 
   async sync(accountId: string, platform: Platform, start = dayOffset(today(),-30), end = dayOffset(today(),-1),
-    {historical = false,refreshExisting = false}:{historical?:boolean;refreshExisting?:boolean} = {}) {
+    {historical = false,refreshExisting = false,metrics}:{historical?:boolean;refreshExisting?:boolean;metrics?:Observation['metric'][]} = {}) {
     if (this.#running.has(accountId)) throw new ProviderError(409,'A sync is already running');
     if (!(supportedProviders as readonly string[]).includes(platform)) throw new ProviderError(400,'No official connector configured');
     const provider = platform as Provider;
@@ -466,22 +471,37 @@ export class Connectors {
     const connection = this.#secrets.get<{token:Token;asset:Asset}>('account:' + accountId);
     if (!connection) throw new ProviderError(400,'Authorize this account first');
     this.#running.add(accountId);
+    const bounds = !historical && dailyHistory(platform);
+    let progress:HistoryProgress|undefined;
+    if (bounds) {
+      const youtube = platform === 'YouTube';
+      const period = limitHistory({start,end},youtube ? {...bounds,end:dayOffset(bounds.end,1)} : bounds);
+      const sections = Math.max(0,Math.ceil(periodDays(period.start,period.end)/(youtube ? youtubeBatchDays : instagramBatchDays)));
+      progress = {id:accountId,status:'running',completed:0,failed:0,total:sections*(youtube && config.monetary ? 2 : 1)};
+      this.#progress.set(accountId,progress);
+    }
     let savedObservations = 0;
     const completed = new Set<string>();
     const refreshFrom = dayOffset(today(),-youtubeReportingLagDays-1);
     const batch:DailyBatch = async ({start,end},keys,currency,load) => {
       const signature = [start,end,currency,...keys].join('|');
       if (completed.has(signature)) return;
+      if (progress) progress.current = {account:connection.asset.label,start,end};
       if (!refreshExisting && end < refreshFrom) {
         const count = this.#db.prepare(`SELECT COUNT(*) AS count FROM observations
-          WHERE accountId=? AND day BETWEEN ? AND ? AND source='api' AND status='observed' AND currency=?
+          WHERE accountId=? AND day BETWEEN ? AND ? AND source='api' AND status IN ('observed','unavailable') AND currency=?
           AND metric IN (${keys.map(() => '?').join(',')})`).get(accountId,start,end,currency,...keys)?.count;
-        if (count === periodDays(start,end)*keys.length) return;
+        if (count === periodDays(start,end)*keys.length) {
+          completed.add(signature);
+          if (progress) progress.completed++;
+          return;
+        }
       }
       const rows = await load();
       if (rows.length) addObservations(this.#db,rows);
       savedObservations += rows.filter(row => row.status === 'observed').length;
       completed.add(signature);
+      if (progress) progress.completed++;
     };
     try {
       let renewed = false;
@@ -498,7 +518,7 @@ export class Connectors {
       }
       if (historical && (provider === 'TikTok' || provider === 'Facebook'))
         throw new ProviderError(422,'The connected product does not provide these historical snapshots');
-      const pull = () => provider === 'YouTube' ? youtube(accountId,connection.asset,connection.token,start,end,config,historical,batch)
+      const pull = () => provider === 'YouTube' ? youtube(accountId,connection.asset,connection.token,start,end,config,historical,batch,metrics)
         : provider === 'TikTok' ? tiktok(accountId,connection.token)
         : meta(provider,config,accountId,connection.asset,connection.token,start,end,historical,batch);
       let data: SyncData;
@@ -544,6 +564,6 @@ export class Connectors {
         .run(error instanceof ProviderError && error.code === 401 ? 'reauthorize' : 'error',message,accountId);
       this.#db.prepare("INSERT INTO sync_logs VALUES (?,?,?,'error',?)").run(randomUUID(),accountId,new Date().toISOString(),message);
       throw new ProviderError(error instanceof ProviderError ? error.code : 500,message);
-    } finally { this.#running.delete(accountId); }
+    } finally { this.#running.delete(accountId);this.#progress.delete(accountId); }
   }
 }

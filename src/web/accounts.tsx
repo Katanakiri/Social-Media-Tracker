@@ -1,8 +1,9 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Cable, ChevronRight, CircleCheck, ExternalLink, Plus, RefreshCw, Settings2, Trash2, Users, X } from 'lucide-react';
-import { dayOffset, metricLabel, metrics, observationFields, platforms, statuses, today, type Account, type Content, type Customer, type ImportMapping, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
-import { api, Dialog, field, fileData, form, format, isSafeUrl, optionalNumber, PlatformIcon, useResource, type Translate } from './ui.tsx';
+import { dayOffset, metricLabel, metrics, observationFields, platforms, statuses, today, type Account, type Analysis, type Content, type Customer, type HistoryProgress, type ImportMapping, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
+import { amount, api, Coverage, Dialog, field, fileData, form, format, isSafeUrl, optionalNumber, PlatformIcon, useResource, type Translate } from './ui.tsx';
 import { entirePeriod, PeriodFields } from './periods.tsx';
+import { HistoryState } from './history.tsx';
 
 export interface State {
   customers:Customer[]; accounts:Array<Account & {customer:string}>; supported:Platform[];
@@ -262,23 +263,28 @@ export function DataPage({state,t,lang,operate}:Props) {
   </div>;
 }
 
-export function ContentPage({state,t,lang,operate,query,search,version}:Props) {
+export function ContentPage({state,t,lang,operate,query,search,version,analysis}:Props & {analysis?:Analysis}) {
   const [sort,setSort] = useState('views');
   const [page,setPage] = useState(1);
   const [add,setAdd] = useState(false);
   const [detail,setDetail] = useState<(Content & {platform:Platform;customer:string})>();
   const url = new URLSearchParams(Object.entries({start:query.start,end:query.end,customerId:query.customerId,accountId:query.accountId,
-    platform:query.platform,search,sort,page:String(page)}).filter((entry): entry is [string,string] => !!entry[1]));
+    customerGroup:query.customerGroup,platform:query.platform,search,sort,page:String(page)}).filter((entry): entry is [string,string] => !!entry[1]));
   const {data,error} = useResource<{items:Array<Content & {platform:Platform;customer:string}>;count:number}>('/contents?'+url,version);
   return <section className="panel section-panel">
-    <div className="panel-title"><div><h2>{t('Inhaltsranking','Content ranking')}</h2><p>{t('Veröffentlichungen im Zeitraum · zuletzt erfasste Gesamtwerte','Publications in range · last recorded lifetime totals')}</p></div>
+    {analysis && <div className="banner"><div><b>{t('Aufrufe im Zeitraum für die gewählten Accounts','Views in the period for the selected accounts')}</b>
+      <small>{query.start} – {query.end} · {amount(analysis.summary.views,'views',lang)}</small></div>
+      <Coverage stat={analysis.summary.views} t={t}/></div>}
+    <div className="panel-title"><div><h2>{t('Inhaltsranking nach Lebenszeitstand','Content ranking by lifetime totals')}</h2>
+      <p>{t('Das Datum filtert Veröffentlichungen. Die Tabelle zeigt den zuletzt erfassten Lebenszeitstand je Inhalt.',
+        'The date filters publications. The table shows each item’s last recorded lifetime totals.')}</p></div>
       <div className="inline"><select value={sort} aria-label={t('Sortierung','Sort by')} onChange={event => {setSort(event.target.value);setPage(1);}}>
         {(['views','likes','comments','shares'] as const).map(key => <option value={key} key={key}>{metricLabel(key,lang)}</option>)}
         <option value="published">{t('Veröffentlichung','Published')}</option></select>
         <button className="button primary" onClick={() => setAdd(true)}><Plus size={16}/>{t('Inhalt','Content')}</button></div></div>
     {error && <p className="error-text">{error}</p>}
     <div className="table-scroll"><table><thead><tr><th>{t('Inhalt','Content')}</th><th>{t('Plattform','Platform')}</th><th>{t('Datum','Date')}</th>
-      {(['views','likes','comments','shares'] as const).map(key => <th key={key}>{metricLabel(key,lang)}</th>)}</tr></thead><tbody>
+      {(['views','likes','comments','shares'] as const).map(key => <th key={key}>{metricLabel(key,lang)} {t('gesamt','total')}</th>)}</tr></thead><tbody>
       {(data?.items ?? []).map(item => <tr key={item.id}><td><button className="text-btn content-title" onClick={() => setDetail(item)}>{item.title}<ChevronRight size={14}/></button><small>{item.kind} · {item.customer}</small></td>
         <td><div className="inline"><PlatformIcon platform={item.platform}/>{item.platform}</div></td><td>{item.published.slice(0,10)}</td>
         {(['views','likes','comments','shares'] as const).map(key => <td key={key}>{format(item[key],lang)}</td>)}</tr>)}
@@ -288,6 +294,7 @@ export function ContentPage({state,t,lang,operate,query,search,version}:Props) {
       <button className="button secondary" disabled={page === 1} onClick={() => setPage(page-1)}>{t('Zurück','Previous')}</button>
       <span>{page} / {Math.max(1,Math.ceil((data?.count ?? 0)/30))}</span><button className="button secondary" disabled={(data?.count ?? 0) <= page*30} onClick={() => setPage(page+1)}>{t('Weiter','Next')}</button></div>}
     {detail && <Dialog title={detail.title} onClose={() => setDetail(undefined)}><p>{detail.platform} · {detail.kind} · {detail.published.slice(0,10)}</p>
+      <p><b>{t('Zuletzt erfasster Lebenszeitstand','Last recorded lifetime totals')}</b></p>
       <dl className="detail-grid">{(['views','likes','comments','shares'] as const).map(key => <div key={key}><dt>{metricLabel(key,lang)}</dt><dd>{format(detail[key],lang)}</dd></div>)}</dl>
       <ContentSamples contentId={detail.id} t={t} lang={lang} version={version}/>
       {isSafeUrl(detail.url) && <a className="button secondary" href={detail.url} target="_blank" rel="noreferrer"><ExternalLink size={16}/>{t('Auf Plattform ansehen','Open on platform')}</a>}</Dialog>}
@@ -312,7 +319,7 @@ function ContentSamples({contentId,t,lang,version}:{contentId:string;t:Translate
   const {data} = useResource<Array<Pick<Content,'views'|'likes'|'shares'|'comments'> & {day:string}>>('/contents/'+contentId+'/samples',version);
   if (!data?.length) return <p className="muted">{t('Keine historischen Messpunkte vorhanden','No historical snapshots available')}</p>;
   const fields = ['views','likes','comments','shares'] as const;
-  return <div className="table-scroll history"><table><thead><tr><th>{t('Messdatum','Observed on')}</th>
+  return <div className="table-scroll history"><table><thead><tr><th>{t('Messdatum · Lebenszeitstand','Observed on · lifetime totals')}</th>
     {fields.map(key => <th key={key}>{metricLabel(key,lang)}</th>)}</tr></thead><tbody>
       {data.map(sample => <tr key={sample.day}><td>{sample.day}</td>{fields.map(key => <td key={key}>{format(sample[key],lang)}</td>)}</tr>)}
   </tbody></table></div>;
@@ -354,10 +361,22 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
   const [syncAccount,setSyncAccount] = useState<Account>();
   const [syncing,setSyncing] = useState(false);
   const [syncNotice,setSyncNotice] = useState('');
+  const [syncProgress,setSyncProgress] = useState<HistoryProgress>();
   const [authorizing,setAuthorizing] = useState(false);
   const results = useResource<Array<{time:string;status:string;message:string}>>(logs ? '/accounts/'+logs+'/logs' : '/notices',version);
   const local = ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
   const configured = state.supported.filter(provider => state.connectors[provider]);
+  useEffect(() => {
+    setSyncProgress(undefined);
+    if (!syncAccount || !syncing) return;
+    let current = true;
+    const interval = setInterval(() => {
+      void api<{progress:HistoryProgress|null}>('/accounts/'+syncAccount.id+'/sync-progress').then(({progress}) => {
+        if (current && progress) setSyncProgress(progress);
+      }).catch(() => undefined);
+    },400);
+    return () => {current = false;clearInterval(interval);};
+  },[syncAccount,syncing]);
   const begin = async (path:string,body:object) => {
     if (authorizing) return;
     setAuthorizing(true);
@@ -402,6 +421,7 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
     </section>
     {syncAccount && <Dialog title={t('Daten abrufen','Sync data')} onClose={() => {if (!syncing) setSyncAccount(undefined);}}>
       <p>{syncAccount.connectionLabel || syncAccount.handle} · {syncAccount.platform}</p>
+      <HistoryState state={syncProgress} t={t}/>
       {syncNotice ? <p role="status">{syncNotice}</p> : <form className="form-grid" onSubmit={async event => {
         const values = form(event);
         setSyncing(true);

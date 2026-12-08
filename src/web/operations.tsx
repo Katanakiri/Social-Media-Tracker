@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Archive, ArrowDownToLine, Bell, Cable, Eye, FileText, Mail, Plus, Save, Settings2, ShieldCheck, Trash2 } from 'lucide-react';
-import { metricLabel, metrics, platforms, catchupModes, reportTitle, type Customer, type Language, type Metric, type Platform, type Query, type Report, type ReportTemplate } from '../shared/model.ts';
+import { metricLabel, metrics, platforms, catchupModes, reportTitle, type Customer, type HistoryProgress, type Language, type Metric, type Platform, type Query, type Report, type ReportTemplate } from '../shared/model.ts';
 import { type Rule } from '../server/automation.ts';
 import type { Operate, State } from './accounts.tsx';
 import { api, Dialog, field, form, PlatformIcon, useResource, type Translate } from './ui.tsx';
 import { ComparisonFields, PeriodFields, comparisonFields, comparisonScope, entirePeriod } from './periods.tsx';
+import { fetchHistory, HistoryState } from './history.tsx';
 
 interface Common { state:State; lang:Language;t:Translate;operate:Operate;version:number;query:Query }
 type MetricMode = 'numbers' | 'area' | 'bar';
@@ -26,6 +27,7 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
   const [preview,setPreview] = useState<string>();
   const [sending,setSending] = useState<Report>();
   const [busy,setBusy] = useState(false);
+  const [history,setHistory] = useState<HistoryProgress>();
   useEffect(() => () => { if (preview?.startsWith('blob:')) URL.revokeObjectURL(preview); },[preview]);
 
   const initial = chosen ?? query;
@@ -68,26 +70,36 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
         const data = form(event);
         const options = {title:customTitle?.trim() || undefined,start:field(data,'start'),end:field(data,'end'),
           ...reportScope(data),...comparisonFields(data),
-          compareCustomerId:field(data,'compareCustomerId') || undefined,comparePlatform:field(data,'comparePlatform') || undefined,
+          compareCustomerId:field(data,'compareCustomerId') || undefined,comparePlatform:(field(data,'comparePlatform') || undefined) as Platform | undefined,
           compareAccountId:field(data,'compareAccountId') || undefined,metrics:selected,overviewChart:overview,
           metricCharts:Object.fromEntries(selected.flatMap(metric => display[metric] === 'numbers' ? [] : [[metric,display[metric]]])),
           color:field(data,'color'),language,layout:field(data,'layout')};
         setBusy(true);
+        setHistory(undefined);
+        const prepare = async () => {
+          await fetchHistory(options,selected,setHistory).catch(() => undefined);
+        };
         if (action === 'preview') await operate(async () => {
+          await prepare();
           const result = await fetch('/api/reports/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(options)});
           if (!result.ok) throw new Error((await result.json()).error ?? 'Preview failed');
           setPreview(URL.createObjectURL(await result.blob()));
         });
         else if (action === 'send') await operate(async () => {
+          await prepare();
           const {id} = await api<{id:string}>('/reports','POST',options);
           const reports = await api<Report[]>('/reports');
           const report = reports.find(item => item.id === id);
           if (report) setSending(report);
         },t('Bericht archiviert','Report archived'));
-        else await operate(() => api(action === 'template' ? '/templates' : action === 'separate' ? '/reports/separate' : '/reports','POST',options),
+        else await operate(async () => {
+          if (action !== 'template') await prepare();
+          return api(action === 'template' ? '/templates' : action === 'separate' ? '/reports/separate' : '/reports','POST',options);
+        },
           action === 'template' ? t('Vorlage gespeichert','Template saved') : action === 'separate' ? t('Einzelberichte archiviert','Individual reports archived') : t('Bericht archiviert','Report archived'));
         setBusy(false);
       }}>
+        <HistoryState state={history} t={t}/>
         <label>{t('Titel','Title')}<input name="title" value={customTitle ?? reportTitle(language)} onChange={event => {
           setCustomTitle(event.target.value);
         }} placeholder={reportTitle(language)} maxLength={120}/></label>

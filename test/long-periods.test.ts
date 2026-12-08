@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeApp } from '../src/server/app.ts';
 import { addObservations } from '../src/server/store.ts';
-import { dayOffset, type Analysis } from '../src/shared/model.ts';
+import { dayOffset, isPartialValue, type Analysis, type HistoryProgress } from '../src/shared/model.ts';
 import { dateWindows, metricTrend, periodDays, type Period } from '../src/shared/periods.ts';
 
 const range = {start:'2023-01-01',end:'2026-12-08'};
@@ -153,5 +153,85 @@ test('Instagram fetches only the retained insight history in non-overlapping req
   assert.equal(windows[0].start,dayOffset('2026-12-09',-90));
   assert.equal(windows.at(-1)?.end,range.end);
   windows.slice(1).forEach(({start},index) => assert.equal(start,dayOffset(windows[index].end,1)));
-  assert.equal(db.prepare("SELECT count(*) AS count FROM observations WHERE metric='reach'").get()?.count,3);
+  assert.equal(db.prepare("SELECT count(*) AS count FROM observations WHERE metric='reach' AND status='observed'").get()?.count,3);
+});
+
+test('history and reports backfill missing daily views without replacing lifetime counters or refetching settled days',async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-08T15:00:00Z')});
+  const {app,db,call,account,connect} = await localApp();
+  t.after(() => app.close());
+  const id = await account('Example');
+  const chosen = {start:'2019-11-08',end:'2026-12-08',accountId:id,compareMode:'custom' as const,
+    compareStart:'2019-11-08',compareEnd:'2026-12-08'};
+  assert.equal((await call('/contents','POST',{accountId:id,title:'Fixture video',kind:'Video',published:chosen.start,views:1909,
+    likes:null,comments:null,shares:null})).statusCode,200);
+  const existing = {start:'2026-11-01',end:'2026-11-28'};
+  addObservations(db,[...dateWindows(existing,1)].map(({start:day},index) => ({accountId:id,day,metric:'views',value:index%2,
+    status:'observed',currency:'',source:'api'})));
+
+  const seen:Period[] = [];
+  let markStarted!:()=>void, unblock!:()=>void;
+  const started = new Promise<void>(resolve => {markStarted = resolve;});
+  const blocked = new Promise<void>(resolve => {unblock = resolve;});
+  let canLoad = true;
+  t.mock.method(globalThis,'fetch',async (input:URL|string) => {
+    const url = new URL(input);
+    if (url.hostname === 'oauth2.googleapis.com') return Response.json({access_token:'fixture-access',expires_in:3600});
+    if (url.hostname === 'www.googleapis.com' && url.pathname === '/youtube/v3/channels' && url.searchParams.has('mine')) {
+      return Response.json({items:[{id:'sample',snippet:{title:'Sample'}}]});
+    }
+    assert.equal(url.hostname,'youtubeanalytics.googleapis.com');
+    assert.equal(url.searchParams.get('metrics'),'views');
+    assert.ok(canLoad,'Settled historical windows should be reused');
+    const period = {start:url.searchParams.get('startDate')!,end:url.searchParams.get('endDate')!};
+    assert.ok(periodDays(period.start,period.end) <= 366);
+    assert.ok(period.start > existing.end || period.end < existing.start,'Avoid fetching the 28 recorded days');
+    seen.push(period);
+    if (seen.length === 1) {markStarted();await blocked;}
+    return Response.json({columnHeaders:[{name:'day'},{name:'views'}],
+      rows:period.start === chosen.start ? [[chosen.start,100]] : []});
+  });
+  await connect(id,'YouTube');
+  const analysisPath = '/analysis?'+new URLSearchParams(chosen);
+  const before = (await call(analysisPath)).json() as Analysis;
+  assert.equal(before.summary.views.value,14);
+  assert.equal(before.summary.views.coverage.observed,28);
+  assert.equal(before.summary.views.coverage.expected,2588);
+  assert.equal(isPartialValue(before.summary.views.value,before.summary.views.coverage),true);
+
+  const job = (await call('/history','POST',{...chosen,metrics:['views']})).json() as HistoryProgress;
+  await started;
+  try {
+    const progress = (await call('/history/'+job.id)).json() as HistoryProgress;
+    assert.equal(progress.status,'running');
+    assert.ok(progress.total > 1);
+    assert.equal(progress.completed,0);
+    assert.equal(progress.current?.start,chosen.start);
+    const same = (await call('/history','POST',{...chosen,metrics:['views']})).json() as HistoryProgress;
+    assert.equal(same.id,job.id);
+  } finally {unblock();}
+
+  const options = {...chosen,language:'de',color:'#7050df',layout:'standard',metrics:['views'],metricCharts:{views:'area'}};
+  const preview = await call('/reports/preview','POST',options);
+  assert.equal(preview.statusCode,200);
+  const finished = (await call('/history/'+job.id)).json() as HistoryProgress;
+  assert.equal(finished.status,'done');
+  assert.equal(finished.failed,0);
+  assert.equal(finished.completed,seen.length);
+  assert.equal(seen.at(-1)?.end,'2026-12-07');
+  const after = (await call(analysisPath)).json() as Analysis;
+  assert.equal(after.summary.views.value,114);
+  assert.equal(after.summary.views.coverage.observed,29);
+  assert.equal(after.summary.views.coverage.pending,4);
+  assert.equal(after.summary.views.coverage.unavailable,2555);
+  assert.equal(after.summary.views.coverage.missing,0);
+  assert.equal(after.summary.views.difference,null);
+  assert.equal((await call('/contents?'+new URLSearchParams(chosen))).json().items[0].views,1909);
+
+  canLoad = false;
+  const previousCalls = seen.length;
+  const report = await call('/reports','POST',options);
+  assert.equal(report.statusCode,200,report.body);
+  assert.equal((await call('/reports/'+report.json().id+'/pdf')).rawPayload.subarray(0,4).toString(),'%PDF');
+  assert.equal(seen.length,previousCalls);
 });

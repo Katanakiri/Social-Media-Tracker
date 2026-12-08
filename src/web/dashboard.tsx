@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Activity, ArrowDownToLine, ArrowRight, BarChart3, CalendarDays, ChevronDown, Eye, Heart, MessageSquare, MousePointer2, Settings2, Share2, UserPlus, Users, ChartNoAxesCombined, CircleHelp } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, Pie, PieChart, Cell, ReferenceLine } from 'recharts';
-import { dailyBaseline, dashboardRange, dayOffset, defaults, metricLabel, metrics, platforms, sourceLabel, today, type Analysis, type Chart, type CompareMode, type Customer, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
+import { dailyBaseline, dashboardRange, dayOffset, defaults, isPartialValue, metricLabel, metrics, platforms, sourceLabel, today, type Analysis, type Chart, type CompareMode, type Customer, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
 import { calendarPreset, comparisonMode, metricTrend } from '../shared/periods.ts';
 import { amount, Change, colors, Coverage, Dialog, format, PlatformIcon, shortDate, useResource, type Translate } from './ui.tsx';
 import { CalendarMonths, ComparisonFields, ComparisonOptions, EntirePeriodOption, PeriodFields, comparisonFields, comparisonScope, entirePeriod } from './periods.tsx';
@@ -101,8 +101,10 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
   const distributed = (data?.byPlatform ?? []).filter(item => item.complete && item.value !== null);
   const distribution = distributed.length === data?.byPlatform.length ? distributed : [];
   const total = distribution.reduce((sum,item) => sum + (item.value ?? 0),0);
+  const sortRank = (stat:Analysis['summary'][Metric]) => stat.value === null ? 2 : Number(isPartialValue(stat.value,stat.coverage));
   const rows = [...(data?.accounts ?? [])].filter(account => [account.handle,account.customer,account.platform].join(' ').toLowerCase().includes(search.toLowerCase()))
-    .sort((a,b) => (b[sort].value ?? -1) - (a[sort].value ?? -1));
+    .sort((a,b) => sortRank(a[sort]) - sortRank(b[sort])
+      || (b[sort].value ?? -1) - (a[sort].value ?? -1));
   const {interval,points:chartData} = data ? metricTrend(data,active) : {interval:'day',points:[]};
   const yearly = interval === 'year';
   const monthly = interval === 'month';

@@ -99,7 +99,7 @@ export function transaction<T>(db: DatabaseSync, run: () => T): T {
 export function addObservations(db: DatabaseSync, rows: Observation[]) {
   const write = db.prepare(`INSERT INTO observations VALUES (?,?,?,?,?,?,?)
     ON CONFLICT(accountId,day,metric,currency,source) DO UPDATE SET value=excluded.value,status=excluded.status
-    WHERE NOT (excluded.source='api' AND observations.status='observed' AND excluded.status IN ('missing','pending'))`);
+    WHERE NOT (excluded.source='api' AND observations.status='observed' AND excluded.status<>'observed')`);
   transaction(db, () => {
     for (const row of rows) write.run(row.accountId, row.day, row.metric, row.value, row.status, row.currency, row.source);
   });

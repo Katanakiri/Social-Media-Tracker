@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Activity, Bell, Cable, ChartNoAxesCombined, ChevronRight, CircleHelp, Database, FileText, LayoutDashboard, Menu, Moon, Plus, Search, Settings, Sun, Users, Video, Workflow, X } from 'lucide-react';
-import { dashboardRange, type Analysis, type Language, type Query } from '../shared/model.ts';
+import { dashboardRange, type Analysis, type HistoryProgress, type Language, type Query } from '../shared/model.ts';
 import { Dashboard, FilterBar } from './dashboard.tsx';
 import { ConnectionsPage, ContentPage, CustomerForm, CustomersPage, DataPage, type Operate, type State } from './accounts.tsx';
 import { OperationsPage, ReportsPage, SettingsPage } from './operations.tsx';
 import { api, Dialog, useResource } from './ui.tsx';
+import { fetchHistory, HistoryState } from './history.tsx';
 import './style.css';
 
 const pages = [
@@ -30,6 +31,7 @@ function App() {
   const [add,setAdd] = useState(false);
   const [menu,setMenu] = useState(false);
   const [version,setVersion] = useState(0);
+  const [historyProgress,setHistoryProgress] = useState<HistoryProgress>();
   const [toast,setToast] = useState<{text:string;error?:boolean}>(() => {
     const value = new URLSearchParams(location.search).get('connection');
     return value ? {text:value === 'ok' ? 'Verbindung hergestellt' : value,error:value !== 'ok'} : {text:''};
@@ -37,9 +39,9 @@ function App() {
   const t = (de:string,en:string) => language === 'de' ? de : en;
   const {data:state=emptyState,error:stateError} = useResource<State>('/state',version);
   const params = new URLSearchParams(Object.entries(query).filter((entry): entry is [string,string] => !!entry[1]));
-  const analysis = useResource<Analysis>('/analysis?'+params,version,page === 'dashboard');
-  const current = pages.find(item => item.id === page)!;
   const filterable = page === 'dashboard' || page === 'contents';
+  const analysis = useResource<Analysis>('/analysis?'+params,version,filterable);
+  const current = pages.find(item => item.id === page)!;
   const searching = filterable || page === 'customers';
   const example = state.customers.some(customer => customer.demo);
 
@@ -51,6 +53,19 @@ function App() {
   },[]);
   useEffect(() => {document.documentElement.lang = language;localStorage.setItem('tracker-language',language);},[language]);
   useEffect(() => {document.documentElement.dataset.theme = dark ? 'dark' : 'light';localStorage.setItem('tracker-dark',String(dark));},[dark]);
+  useEffect(() => {
+    setHistoryProgress(undefined);
+    if (!filterable) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void fetchHistory(query,undefined,setHistoryProgress,controller.signal).then(result => {
+        if (result?.total && !controller.signal.aborted) setVersion(value => value+1);
+      }).catch(() => {
+        if (!controller.signal.aborted) setHistoryProgress({id:'',status:'done',total:0,completed:0,failed:1});
+      });
+    },250);
+    return () => {clearTimeout(timer);controller.abort();};
+  },[filterable,query]);
   useEffect(() => {
     if (!toast.text) return;
     const timeout = setTimeout(() => setToast({text:''}),toast.error ? 11000 : 4500);
@@ -79,7 +94,7 @@ function App() {
           compareAccountId:accountIds.includes(previous.compareAccountId ?? '') ? undefined : previous.compareAccountId,
         }));
       }}/>;
-      case 'contents': return <ContentPage {...common} key={JSON.stringify([query,search])}/>;
+      case 'contents': return <ContentPage {...common} analysis={analysis.data} key={JSON.stringify([query,search])}/>;
       case 'reports': return <ReportsPage {...common}/>;
       case 'connections': return <ConnectionsPage {...common}/>;
       case 'data': return <DataPage {...common}/>;
@@ -126,6 +141,7 @@ function App() {
         </div>
         {stateError && <div className="banner error-text" role="alert">{t('Verbindung zur lokalen Datenbank fehlgeschlagen','Could not connect to the local database')} · {stateError}</div>}
         {filterable && <FilterBar query={query} setQuery={setQuery} customers={state.customers} accounts={state.accounts} lang={language} t={t}/>}
+        {filterable && <HistoryState state={historyProgress} t={t}/>}
         {page === 'dashboard' && analysis.error && <div className="banner error-text" role="alert">{analysis.error}</div>}
         {page === 'dashboard' && !state.customers.length && !stateError && <section className="banner welcome"><div className="inline"><Activity size={20}/><div>
           <b>{t('Erste Daten hinzufügen','Add your first data')}</b><small>{t('Lege einen Kunden an oder sieh dir das Dashboard mit Beispieldaten an.','Create a customer or explore the dashboard using sample data.')}</small></div></div>

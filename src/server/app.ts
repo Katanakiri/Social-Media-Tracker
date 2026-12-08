@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { openStore, addObservations, seedDemo, transaction } from './store.ts';
-import { analyze, accountList, availablePeriod } from './analysis.ts';
+import { analyze, accountList, availablePeriod, selectedAccounts } from './analysis.ts';
+import { HistoryBackfill } from './history.ts';
 import { SecretStore } from './secrets.ts';
 import { Connectors, ProviderError, supportedProviders } from './connectors.ts';
 import { archiveReport, archiveSeparateReports, groupCustomers, makePdf } from './reports.ts';
@@ -47,7 +48,8 @@ export async function makeApp(options: Options = {}) {
   const app = Fastify({bodyLimit:7_000_000, requestTimeout:45000, logger:false});
   const secrets = new SecretStore(db,options.database === ':memory:' ? undefined : options.key ?? join(data,'.key'));
   const connectors = new Connectors(db,secrets,port);
-  const automation = new Automation(db,secrets,connectors,data);
+  const history = new HistoryBackfill(db,connectors);
+  const automation = new Automation(db,secrets,connectors,data,history);
   if (options.demo && (!db.prepare('SELECT 1 FROM customers LIMIT 1').get() || db.prepare('SELECT 1 FROM customers WHERE demo=1 LIMIT 1').get())) seedDemo(db);
 
   app.addHook('onRequest', async (request,reply) => {
@@ -182,16 +184,27 @@ export async function makeApp(options: Options = {}) {
   });
   app.get('/api/analysis',async request => analyze(db,payload(scope.refine(checkRange),{...dashboardRange(),...(request.query as object)})));
   app.get('/api/analysis/available-period',async request => ({period:availablePeriod(db,payload(accountScope,request.query))}));
+  app.post('/api/history',async request => {
+    const {metrics:requested,...query} = payload(scope.extend({metrics:z.array(metric).min(1).max(13).optional()}).refine(checkRange),request.body);
+    return history.start(query,requested);
+  });
+  app.get('/api/history/:id',async request => {
+    const progress = history.progress(payload(identifier,request.params).id);
+    if (!progress) throw new ProviderError(404,'History job not found');
+    return progress;
+  });
   app.get('/api/contents',async request => {
-    const filters = payload(z.object({customerId:id.optional(),accountId:id.optional(),platform:platform.optional(),
+    const filters = payload(accountScope.extend({
       start:z.iso.date().optional(),end:z.iso.date().optional(),search:z.string().max(150).default(''),
       sort:z.enum(['views','likes','comments','shares','published']).default('views'),
       page:z.coerce.number().int().min(1).max(10000).default(1)}),request.query);
+    const accounts = selectedAccounts(db,filters);
+    if (!accounts.length) return {items:[],count:0};
     const sql = `FROM contents p JOIN accounts a ON a.id=p.accountId JOIN customers c ON c.id=a.customerId
-      WHERE c.workspace='local' AND (?='' OR c.id=?) AND (?='' OR a.id=?) AND (?='' OR a.platform=?)
+      WHERE a.id IN (SELECT value FROM json_each(?))
       AND (?='' OR p.published>=?) AND (?='' OR substr(p.published,1,10)<=?) AND instr(lower(p.title),lower(?))>0`;
-    const params = [filters.customerId,filters.accountId,filters.platform,filters.start,filters.end].flatMap(value => [value ?? '',value ?? '']);
-    const args = [...params,filters.search];
+    const params = [filters.start,filters.end].flatMap(value => [value ?? '',value ?? '']);
+    const args = [JSON.stringify(accounts.map(account => account.id)),...params,filters.search];
     const items = db.prepare(`SELECT p.*,a.platform,a.handle,c.name AS customer ${sql}
       ORDER BY p.${filters.sort} DESC NULLS LAST,p.id LIMIT 30 OFFSET ?`).all(...args,(filters.page-1)*30);
     return {items,count:Number(db.prepare('SELECT COUNT(*) AS count ' + sql).get(...args)?.count)};
@@ -301,6 +314,10 @@ export async function makeApp(options: Options = {}) {
     const query = payload(scope.extend({refreshExisting:z.boolean().default(false)}).refine(checkRange),{...dashboardRange(),...(request.body as object)});
     return connectors.sync(account.id,account.platform,query.start,query.end,{refreshExisting:query.refreshExisting});
   });
+  app.get('/api/accounts/:id/sync-progress',async request => {
+    const account = requireAccount(payload(identifier,request.params).id);
+    return {progress:connectors.syncProgress(account.id)};
+  });
   app.post('/api/accounts/:id/disconnect',async request => {
     const account = requireAccount(payload(identifier,request.params).id);
     connectors.disconnect(account.id);
@@ -313,12 +330,20 @@ export async function makeApp(options: Options = {}) {
 
   app.get('/api/reports',async () => db.prepare("SELECT id,title,start,end,created,delivery,customerIds FROM reports WHERE workspace='local' ORDER BY created DESC LIMIT 100")
     .all().map(row => ({...row,customerIds:JSON.parse(String(row.customerIds)) as string[]})));
-  app.post('/api/reports/preview',async (request,reply) => reply.type('application/pdf')
-    .send(await makePdf(db,validReport(request.body))));
-  app.post('/api/reports',async request => ({id:await archiveReport(db,validReport(request.body))}));
+  app.post('/api/reports/preview',async (request,reply) => {
+    const options = validReport(request.body);
+    await history.ensure(options,options.metrics);
+    return reply.type('application/pdf').send(await makePdf(db,options));
+  });
+  app.post('/api/reports',async request => {
+    const options = validReport(request.body);
+    await history.ensure(options,options.metrics);
+    return {id:await archiveReport(db,options)};
+  });
   app.post('/api/reports/separate',async request => {
     const options = validReport(request.body);
     if (!options.customerGroup) throw new ProviderError(400,'Choose a customer group to create separate reports');
+    await history.ensure(options,options.metrics);
     return {ids:await archiveSeparateReports(db,options,groupCustomers(db,options.customerGroup))};
   });
   app.post('/api/reports/:id/send',async request => {
@@ -435,6 +460,6 @@ export async function makeApp(options: Options = {}) {
   };
   const timer = options.timer ? setInterval(run,30000) : undefined;
   if (options.timer) app.addHook('onListen',async () => { run(); });
-  app.addHook('onClose',async () => { clearInterval(timer); await pending; db.close(); });
+  app.addHook('onClose',async () => { clearInterval(timer); await history.close(); await pending; db.close(); });
   return {app,db,automation};
 }

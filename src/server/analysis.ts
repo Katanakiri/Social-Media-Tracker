@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { dayOffset, metrics, type Account, type Analysis, type Metric, type Observation, type Query, type Summary } from '../shared/model.ts';
 import { comparisonPeriod, dateWindows, monthPeriods, periodDays, yearPeriods, type Period } from '../shared/periods.ts';
+import { dailyHistory, supportedHistoryMetric } from './history-policy.ts';
 
 const sourceOrder = { manual: 4, api: 3, import: 2, demo: 1 };
 
@@ -13,11 +14,18 @@ export function accountList(db: DatabaseSync, query: Partial<Query> = {}) {
       query.accountId ?? '', query.accountId ?? '') as unknown as Analysis['accounts'];
 }
 
-function selectedAccounts(db:DatabaseSync, query:Partial<Query>) {
+export function selectedAccounts(db:DatabaseSync, query:Partial<Query>) {
   const accounts = accountList(db,query);
   if (query.accountId || query.customerId || query.customerGroup) return accounts;
   const hasReal = db.prepare("SELECT 1 FROM customers WHERE workspace='local' AND demo=0 LIMIT 1").get();
   return hasReal ? accounts.filter(account => !account.demo) : accounts;
+}
+
+export function analysisScopes(db:DatabaseSync, query:Query) {
+  const accounts = selectedAccounts(db,query);
+  const comparison = query.compareAccountId || query.compareCustomerId || query.comparePlatform
+    ? selectedAccounts(db,{accountId:query.compareAccountId,customerId:query.compareCustomerId,platform:query.comparePlatform}) : accounts;
+  return {accounts,comparison};
 }
 
 export function availablePeriod(db:DatabaseSync, query:Partial<Query>):Period|null {
@@ -77,11 +85,12 @@ function* sliceDays(index:MetricIndex|undefined, start:string, end:string, stock
 }
 
 export function analyze(db: DatabaseSync, query: Query): Analysis {
-  const accounts = selectedAccounts(db,query);
-  const comparison = query.compareAccountId || query.compareCustomerId || query.comparePlatform
-    ? selectedAccounts(db,{accountId:query.compareAccountId,customerId:query.compareCustomerId,platform:query.comparePlatform}) : accounts;
+  const {accounts,comparison} = analysisScopes(db,query);
   const {start:compareStart,end:compareEnd} = comparisonPeriod(query);
   const observations = new Map<string,Map<Metric,MetricIndex>>();
+  const availability = new Map([...accounts,...comparison].map(account => [account.id,
+    account.externalId && !account.demo ? dailyHistory(account.platform) : undefined]));
+  const snapshot = new Date().toISOString().slice(0,10);
   const load = db.prepare('SELECT * FROM observations WHERE accountId=? AND day BETWEEN ? AND ? ORDER BY day');
   const ranges = [{start:query.start,end:query.end},{start:compareStart,end:compareEnd}].sort((a,b) => a.start.localeCompare(b.start));
   if (ranges[0].end >= ranges[1].start) {
@@ -120,17 +129,36 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
     let mixedCurrency = false;
     for (const account of selected) {
       const index = observations.get(account.id);
+      const bounds = availability.get(account.id);
+      const isProvider = !!account.externalId && !account.demo;
+      const from = isStock ? end : start;
+      const unavailable = isProvider && (!supportedHistoryMetric(account.platform,metric)
+        || metric === 'followers' && end < snapshot);
+      const expectedHere = isStock ? 1 : periodDays(start,end);
+      if (unavailable) {
+        coverage.unavailable += expectedHere;
+        coverage.missing -= expectedHere;
+      } else if (bounds && metric !== 'followers') {
+        const past = from < bounds.start ? Math.min(expectedHere,periodDays(from,bounds.start)-1) : 0;
+        const pending = end >= bounds.pendingFrom ? Math.min(expectedHere,periodDays(bounds.pendingFrom,end)) : 0;
+        coverage.unavailable += past;
+        coverage.pending += pending;
+        coverage.missing -= past+pending;
+      }
+      const fallback = (day:string) => unavailable || bounds && metric !== 'followers' && day < bounds.start ? 'unavailable'
+        : bounds && metric !== 'followers' && day >= bounds.pendingFrom ? 'pending' : 'missing';
       if (metric === 'engagement') {
         for (const [day] of sliceDays(index?.get('views'),start,end,false)) {
           const values = engagementKeys.map(key => index?.get(key)?.rows.get(day)?.get(''));
           const gap = values.find(row => row?.status !== 'observed');
-          coverage.missing--;
+          const defaultStatus = fallback(day);
+          coverage[defaultStatus]--;
           if (values.every(row => row?.status === 'observed')) {
             coverage.observed++;
             engagementViews += values[0]!.value!;
             engagementInteractions += values.slice(1).reduce((sum, row) => sum + row!.value!, 0);
             for (const row of values) sources.add(row!.source);
-          } else coverage[gap?.status ?? 'missing']++;
+          } else coverage[gap && gap.status !== 'missing' ? gap.status : defaultStatus]++;
         }
         continue;
       }
@@ -139,8 +167,9 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
         const present = values.filter(item => item.status === 'observed');
         if (present.length > 1) mixedCurrency = true;
         const row = present[0] ?? values[0];
-        coverage.missing--;
-        coverage[row?.status ?? 'missing']++;
+        const defaultStatus = fallback(day);
+        coverage[defaultStatus]--;
+        coverage[row && row.status !== 'missing' ? row.status : defaultStatus]++;
         if (row?.status === 'observed') {
           total += row.value!;
           sources.add(row.source);

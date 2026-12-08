@@ -293,11 +293,11 @@ test('YouTube refills delayed days and renews persisted authorization after rest
   const sync = '/accounts/'+account+'/sync';
   assert.equal((await call(sync,'POST',range)).statusCode,200);
   emptyReport = true;
-  assert.equal((await call(sync,'POST',range)).statusCode,200);
+  assert.equal((await call(sync,'POST',{...range,refreshExisting:true})).statusCode,200);
   const metric = (day:string,key:string) => ({...instance.db.prepare('SELECT value,status FROM observations WHERE accountId=? AND day=? AND metric=?').get(account,day,key)});
   assert.deepEqual(metric(range.start,'views'),{value:50,status:'observed'});
   assert.deepEqual(metric(range.start,'likes'),{value:0,status:'observed'});
-  assert.deepEqual(metric(range.end,'views'),{value:null,status:'missing'});
+  assert.deepEqual(metric(range.end,'views'),{value:null,status:'unavailable'});
   const rule = await call('/automations','PUT',{kind:'sync',scope:'customer',target:customer,enabled:true,
     hour:9,every:1,mode:'archive',recipients:[],timeZone:'UTC'});
   assert.equal(rule.statusCode,200,rule.body);
@@ -328,7 +328,7 @@ test('YouTube refills delayed days and renews persisted authorization after rest
 
   rejectedAccess = 'renewed-access';
   t.mock.timers.setTime(Date.parse('2026-12-07T09:15:00Z'));
-  assert.equal((await call(sync,'POST',range)).statusCode,200);
+  assert.equal((await call(sync,'POST',{...range,refreshExisting:true})).statusCode,200);
   assert.equal(refreshCount,2);
   t.mock.timers.setTime(Date.parse('2026-12-07T10:16:00Z'));
   const expired = await call(sync,'POST',range);
@@ -487,5 +487,5 @@ test('TikTok and Meta use separate authorization and asset discovery paths',asyn
     assert.equal(samples.length,1);
     assert.equal(samples[0].views,platform === 'TikTok' ? 0 : null);
   }
-  assert.equal(db.prepare("SELECT value FROM observations WHERE metric='reach'").get()?.value,17);
+  assert.equal(db.prepare("SELECT value FROM observations WHERE metric='reach' AND status='observed'").get()?.value,17);
 });

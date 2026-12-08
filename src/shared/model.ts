@@ -50,6 +50,10 @@ export interface Query {
 export const compareModes = ['previous','month','year','custom'] as const;
 export type CompareMode = typeof compareModes[number];
 export interface DailyAverage { value: number | null; days: number; expected: number }
+export interface HistoryProgress {
+  id: string; status: 'queued'|'running'|'done'; completed:number; total:number; failed:number;
+  current?:{account:string;start:string;end:string};
+}
 export interface Summary {
   value: number | null; previous: number | null; difference: number | null; change: number | null; currency: string;
   previousCurrency: string; previousCoverage: Summary['coverage'];
@@ -79,6 +83,8 @@ export interface ReportOptions extends Query {
 }
 export interface ReportTemplate extends ReportOptions { id: string }
 export interface Report { id: string; title: string; start: string; end: string; created: string; delivery: string; customerIds?: string[] }
+export const isPartialValue = (value:number|null|undefined, coverage:Summary['coverage']|undefined) =>
+  value != null && !!coverage && coverage.observed < coverage.expected;
 export const reportTitle = (language:Language) => language === 'de' ? 'Social-Media-Bericht' : 'Social Media Report';
 export const dayOffset = (day: string, offset: number) => new Date(Date.parse(day + 'T00:00:00Z') + offset * 86400000).toISOString().slice(0, 10);
 export const today = () => new Date().toISOString().slice(0, 10);

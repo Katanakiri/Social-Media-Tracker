@@ -9,7 +9,9 @@ import { saveBackup } from './backup.ts';
 import { notice } from './store.ts';
 import { advanceDue, scheduledDay } from './schedule.ts';
 import type { SecretStore } from './secrets.ts';
-import { youtubeReportingLagDays, type Connectors } from './connectors.ts';
+import type { Connectors } from './connectors.ts';
+import { youtubeReportingLagDays } from './history-policy.ts';
+import type { HistoryBackfill } from './history.ts';
 
 export interface Rule {
   id: string; kind: 'reports' | 'sync' | 'backup'; scope: 'global' | 'group' | 'customer'; target: string;
@@ -44,16 +46,18 @@ export class Automation {
   #db: DatabaseSync;
   #secrets: SecretStore;
   #connectors: Connectors;
+  #history: HistoryBackfill;
   #data: string;
   #running = false;
   #activeCustomer?: string;
   #sending = new Set<string>();
 
-  constructor(db: DatabaseSync, secrets: SecretStore, connectors: Connectors, data: string) {
+  constructor(db: DatabaseSync, secrets: SecretStore, connectors: Connectors, data: string,history:HistoryBackfill) {
     this.#db = db;
     this.#secrets = secrets;
     this.#connectors = connectors;
     this.#data = data;
+    this.#history = history;
   }
 
   get paused() { return this.#db.prepare("SELECT payload FROM preferences WHERE workspace='local' AND name='schedulerPaused'").get()?.payload === 'true'; }
@@ -132,8 +136,15 @@ export class Automation {
         for (const customer of applicable) {
           if (!this.#db.prepare("SELECT 1 FROM customers WHERE id=? AND workspace='local'").get(customer.id)) continue;
           const missedDates = dueDates.filter(missedBy);
-          const latestMissed = rule.kind === 'reports' && rule.mode === 'latest' && template
-            ? missedDates.findLast(due => this.#hasReportData(reportWindow(template,customer.id,due,timeZone))) : missedDates.at(-1);
+          let latestMissed = missedDates.at(-1);
+          if (rule.kind === 'reports' && rule.mode === 'latest' && template) {
+            latestMissed = undefined;
+            for (const due of [...missedDates].reverse()) {
+              const options = reportWindow(template,customer.id,due,timeZone);
+              await this.#history.ensure(options,options.metrics);
+              if (this.#hasReportData(options)) {latestMissed = due;break;}
+            }
+          }
           for (const due of dueDates) {
             const missed = missedBy(due);
             this.#db.prepare("INSERT OR IGNORE INTO jobs(id,ruleId,customerId,due,status) VALUES (?,?,?,?,'queued')")
@@ -195,6 +206,7 @@ export class Automation {
   }
 
   async #report(rule: Rule, recipients:string[], job: Job, options: ReportOptions, missed: boolean, latestMissed?: string) {
+    await this.#history.ensure(options,options.metrics);
     const eligible = recipients.length > 0 && this.#hasReportData(options);
     const send = eligible && (!missed || rule.mode === 'all' || rule.mode === 'latest' && job.due === latestMissed);
     const review = eligible && missed && rule.mode === 'review';

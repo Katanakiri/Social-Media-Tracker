@@ -107,6 +107,8 @@ td b { font-weight:650; }td small { margin-top:3px; font-size:10.5px; }.platform
 .badge { display:inline-flex; align-items:center; border-radius:6px; background:var(--subtle); color:var(--muted); padding:4px 7px; font-size:10.5px; font-weight:680; border:1px solid var(--line); }
 .badge.good{background:var(--good-bg);color:var(--good);border-color:transparent}.demo-badge{background:var(--lavender);color:var(--accent);border:0;}
 .banner { margin-bottom:15px; padding:13px 15px; font-size:13px; }.welcome { display:flex;justify-content:space-between;align-items:center;gap:12px; }.welcome svg {color:var(--accent);}
+.history-progress { display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap; }
+.history-progress progress { width: min(220px,100%); accent-color:var(--accent); }
 .client-grid,.provider-grid,.workspace-grid { display:grid; gap:14px; grid-template-columns:repeat(2,minmax(0,1fr)); }
 .provider-grid { grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:16px; }.provider { display:flex; gap:8px; align-items:center; padding:12px; min-width:0; }
 .provider h3 { font-size:13px; margin-bottom:2px; }.provider .muted { font-size:10px; }.provider .icon-btn {margin-left:auto;}

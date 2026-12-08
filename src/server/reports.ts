@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 import { accountList, analyze } from './analysis.ts';
-import { dailyBaseline, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
+import { dailyBaseline, isPartialValue, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
 import { metricTrend } from '../shared/periods.ts';
 import { transaction } from './store.ts';
 
@@ -39,6 +39,10 @@ function scopeName(db:DatabaseSync, scope:Partial<Query>, t:Translate) {
 
 function metricValue(value:number | null, metric:Metric, currency:string, number:Intl.NumberFormat) {
   return value == null ? '—' : number.format(value) + (currency ? ' '+currency : metric === 'engagement' ? '%' : '');
+}
+
+function periodValue(value:number|null, coverage:Summary['coverage'], metric:Metric, currency:string, number:Intl.NumberFormat,t:Translate) {
+  return (isPartialValue(value,coverage) ? t('Teilwert ','Partial ') : '') + metricValue(value,metric,currency,number);
 }
 
 function delta(value:number | null, number:Intl.NumberFormat, suffix:string = '') {
@@ -160,8 +164,7 @@ function chart(doc:Doc, analysis:Analysis, options:ReportOptions, selection:Repo
   }
 }
 
-function gapText(stat:Summary, t:Translate) {
-  const {missing,pending,restricted,unavailable} = stat.coverage;
+function gapText({missing,pending,restricted,unavailable}:Summary['coverage'], t:Translate) {
   const gaps: Array<[number,string]> = [[missing,t('fehlend','missing')],[pending,t('ausstehend','pending')],
     [restricted,t('eingeschränkt','restricted')],[unavailable,t('nicht verfügbar','unavailable')]];
   return gaps.filter(([count]) => count).map(([count,label]) => count+' '+label).join('  ·  ');
@@ -208,6 +211,11 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
   text(doc,t('VERGLEICHSZEITRAUM','COMPARISON PERIOD'),compareX,118,sectionWidth,{size:8,color:'#aebdd6',bold:true});
   text(doc,compareName,compareX,131,sectionWidth,{size:10,color:'#ffffff',bold:true});
   text(doc,analysis.query.compareStart+'  –  '+analysis.query.compareEnd,compareX,148,sectionWidth,{size:10,color:'#dbe3f1'});
+  if (options.metrics.some(metric => {
+    const coverage = analysis.summary[metric].coverage;
+    return coverage.observed < coverage.expected;
+  })) text(doc,t('Unvollständige Datenabdeckung im gewählten Zeitraum','Incomplete data coverage in the selected period'),
+    x,165,width,{size:8,color:'#f8d49a',bold:true});
 
   text(doc,t('Kennzahlen auf einen Blick','Key metrics at a glance'),x,headerHeight+21,width,{size:17,bold:true,height:23});
   const cards = options.metrics.slice(0,compact ? 4 : 6);
@@ -226,7 +234,7 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       text(doc,(stat.daily ? 'Ø ' : '')+delta(change,number,'%'),badge+2,top+14,badgeWidth-15,
         {size:8,bold:true,align:'center',color:change < 0 ? '#a92c4c' : '#11724f'});
     }
-    text(doc,metricValue(stat.value,metric,stat.currency,number),left+12,top+27,cardWidth-24,{size:20,bold:true,height:24});
+    text(doc,periodValue(stat.value,stat.coverage,metric,stat.currency,number,t),left+12,top+27,cardWidth-24,{size:20,bold:true,height:24});
     const average = stat.daily?.value != null
       ? 'Ø '+metricValue(stat.daily.value,metric,stat.currency,number)+t(' / Tag',' / day') : '';
     const coverage = stat.coverage.expected > 0
@@ -255,14 +263,14 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
     doc.addPage();
     doc.rect(0,0,doc.page.width,6).fill(options.color);
     text(doc,t('Vergleich im Detail','Comparison details'),x,39,width,{size:24,bold:true,height:33});
-    text(doc,t('Tagesdurchschnitte basieren auf vollständig erfassten Tagen. Änderungen erfordern vollständige Zeiträume.',
-      'Daily averages use fully covered days. Changes require complete periods.'),x,78,width,{size:9,color:muted,height:25});
+    text(doc,t('Teilwerte umfassen die erfassten Daten. Änderungen erfordern vollständige, vergleichbare Zeiträume.',
+      'Partial values only include recorded data. Changes require complete, comparable periods.'),x,78,width,{size:9,color:muted,height:25});
     const columns = [x+9,x+145,x+274,x+408];
     doc.roundedRect(x,109,width,30,6).fill(ink);
     [t('Kennzahl','Metric'),t('Zeitraum','Selected period'),t('Vergleich','Comparison'),t('Änderung','Change')].forEach((label,index) =>
       text(doc,label,columns[index],119,index === 3 ? 92 : 120,{size:8,bold:true,color:'#ffffff'}));
     entries.slice(start,start+perPage).forEach((metric,index) => {
-      const stat = analysis.summary[metric], stride = compact ? 59 : 64, top = 140 + index*stride;
+      const stat = analysis.summary[metric], stride = compact ? 64 : 70, top = 140 + index*stride;
       if (index%2 === 0) doc.rect(x,top,width,stride).fill(pale);
       const showDaily = stat.daily !== null;
       const describe = (daily:Summary['daily'], currency:string) => daily && 'Ø '
@@ -271,8 +279,8 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       text(doc,metricLabel(metric,options.language),columns[0],top+7,129,{size:9,bold:true,height:24});
       const sources = stat.sources.map(source => sourceLabel(source,options.language)).join(', ');
       if (sources) text(doc,sources,columns[0],top+31,125,{size:7,color:muted});
-      text(doc,metricValue(stat.value,metric,stat.currency,number),columns[1],top+7,121,{size:11,bold:true});
-      text(doc,metricValue(stat.previous,metric,stat.previousCurrency,number),columns[2],top+7,123,{size:11,bold:true});
+      text(doc,periodValue(stat.value,stat.coverage,metric,stat.currency,number,t),columns[1],top+7,121,{size:11,bold:true});
+      text(doc,periodValue(stat.previous,stat.previousCoverage,metric,stat.previousCurrency,number,t),columns[2],top+7,123,{size:11,bold:true});
       text(doc,coverage(stat.coverage.observed,stat.coverage.expected),columns[1],top+23,121,{size:8,color:muted});
       text(doc,coverage(stat.previousCoverage.observed,stat.previousCoverage.expected),columns[2],top+23,123,{size:8,color:muted});
       if (showDaily) {
@@ -284,10 +292,12 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       text(doc,delta(difference,number,difference != null && showDaily ? t(' / Tag',' / day') : ''),columns[3],top+7,90,
         {size:10,bold:true,color:difference == null ? muted : difference < 0 ? '#a92c4c' : '#11724f'});
       if (change != null) text(doc,delta(change,number,'%'),columns[3],top+23,90,{size:8,color:muted});
-      const gaps = gapText(stat,t);
+      const gaps = gapText(stat.coverage,t);
+      const previousGaps = gapText(stat.previousCoverage,t);
       const limitation = stat.limitation === 'mixedCurrency' ? t('Mehrere Währungen','Multiple currencies')
         : stat.limitation === 'nonAdditive' ? t('Keine Gesamtsumme','No combined total') : '';
-      if (gaps || limitation) text(doc,[gaps,limitation].filter(Boolean).join('  ·  '),columns[1],top+49,353,{size:7,color:muted});
+      if (gaps || limitation) text(doc,[gaps,limitation].filter(Boolean).join('  ·  '),columns[1],top+44,123,{size:7,color:muted,height:stride-44});
+      if (previousGaps) text(doc,previousGaps,columns[2],top+44,124,{size:7,color:muted,height:stride-44});
     });
     reportFooter(doc,page++,generated,t);
   }
@@ -303,7 +313,7 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
         const stat = individual.summary[metric], y = 132+index*46;
         if (index%2 === 0) doc.rect(x,y,width,45).fill(pale);
         text(doc,metricLabel(metric,options.language),x+10,y+9,230,{size:11,bold:true});
-        text(doc,metricValue(stat.value,metric,stat.currency,number),x+245,y+9,132,{size:11,bold:true});
+        text(doc,periodValue(stat.value,stat.coverage,metric,stat.currency,number,t),x+245,y+9,132,{size:11,bold:true});
         text(doc,t('Abdeckung','Coverage')+' '+stat.coverage.observed+'/'+stat.coverage.expected,
           x+383,y+9,126,{size:9,color:muted});
         if (stat.daily?.value != null) text(doc,'Ø '+metricValue(stat.daily.value,metric,stat.currency,number)

@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { Activity, ArrowDownToLine, ArrowRight, BarChart3, CalendarDays, ChevronDown, Eye, Heart, MessageSquare, MousePointer2, Settings2, Share2, UserPlus, Users, ChartNoAxesCombined, CircleHelp } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, Pie, PieChart, Cell, ReferenceLine } from 'recharts';
 import { dailyBaseline, dashboardRange, dayOffset, defaults, metricLabel, metrics, platforms, sourceLabel, today, type Analysis, type Chart, type CompareMode, type Customer, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
-import { calendarPreset, comparisonMode, periodDays } from '../shared/periods.ts';
+import { calendarPreset, comparisonMode, metricTrend } from '../shared/periods.ts';
 import { amount, Change, colors, Coverage, Dialog, format, PlatformIcon, shortDate, useResource, type Translate } from './ui.tsx';
-import { CalendarMonths, ComparisonFields, ComparisonOptions, PeriodFields, comparisonFields } from './periods.tsx';
+import { CalendarMonths, ComparisonFields, ComparisonOptions, EntirePeriodOption, PeriodFields, comparisonFields, comparisonScope, entirePeriod } from './periods.tsx';
 
 const kpiIcons = {views:Eye,clicks:MousePointer2,subscribersGained:UserPlus,likes:Heart,comments:MessageSquare,shares:Share2,followers:Users,impressions:BarChart3,
   reach:Users,watchMinutes:Activity,retention:Activity,revenue:ChartNoAxesCombined,engagement:Heart};
@@ -12,32 +12,46 @@ const kpiIcons = {views:Eye,clicks:MousePointer2,subscribersGained:UserPlus,like
 export function FilterBar({query,setQuery,customers,accounts,lang,t}:{query:Query;setQuery:(query:Query)=>void;customers:Customer[];
     accounts:Array<{id:string;customerId:string;handle:string;platform:Platform}>;lang:Language;t:Translate}) {
   const [open,setOpen] = useState<'dates'|'compare'>();
+  const [loading,setLoading] = useState(false);
+  const [error,setError] = useState('');
   const end = dayOffset(today(),-1);
-  function preset(value:string) {
+  async function preset(value:string) {
+    setError('');
     if (value === 'custom') { setOpen('dates'); return; }
+    if (value === 'available') {
+      setLoading(true);
+      try {
+        const range = await entirePeriod(query,t);
+        setQuery({...query,...range,compareMode:comparisonMode(query) === 'custom' ? 'previous' : comparisonMode(query),
+          compareStart:undefined,compareEnd:undefined});
+      } catch (error) {setError((error as Error).message);}
+      finally {setLoading(false);}
+      return;
+    }
     const next = value.endsWith('m') || value === 'lastYear' ? calendarPreset(value)
       : value === 'default' ? dashboardRange() : {start:dayOffset(end,1-Number(value)),end};
     setQuery({...query,...next,compareMode:comparisonMode(query) === 'custom' ? 'previous' : comparisonMode(query),
       compareStart:undefined,compareEnd:undefined});
   }
-  return <div className="filters">
-    <label className="select-shell"><Users size={15}/><select aria-label={t('Kunde','Customer')} value={query.customerId ?? ''} onChange={event => setQuery({...query,customerId:event.target.value || undefined,accountId:undefined})}>
+  const dates = new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : 'en-US',{dateStyle:'medium',timeZone:'UTC'});
+  return <><div className="filters">
+    <label className="select-shell"><Users size={15}/><select aria-label={t('Kunde','Customer')} disabled={loading} value={query.customerId ?? ''} onChange={event => setQuery({...query,customerId:event.target.value || undefined,accountId:undefined})}>
       <option value="">{t('Alle Kunden','All customers')}</option>{customers.map(customer => <option value={customer.id} key={customer.id}>{customer.name}</option>)}
     </select><ChevronDown size={13}/></label>
-    <label className="select-shell"><GlobeIcon/><select aria-label={t('Plattform','Platform')} value={query.platform ?? ''} onChange={event => setQuery({...query,platform:(event.target.value || undefined) as Platform | undefined,accountId:undefined})}>
+    <label className="select-shell"><GlobeIcon/><select aria-label={t('Plattform','Platform')} disabled={loading} value={query.platform ?? ''} onChange={event => setQuery({...query,platform:(event.target.value || undefined) as Platform | undefined,accountId:undefined})}>
       <option value="">{t('Alle Plattformen','All platforms')}</option>{platforms.map(platform => <option key={platform}>{platform}</option>)}</select><ChevronDown size={13}/></label>
-    <label className="select-shell account-filter"><select aria-label={t('Account','Account')} value={query.accountId ?? ''} onChange={event => setQuery({...query,accountId:event.target.value || undefined})}>
+    <label className="select-shell account-filter"><select aria-label={t('Account','Account')} disabled={loading} value={query.accountId ?? ''} onChange={event => setQuery({...query,accountId:event.target.value || undefined})}>
       <option value="">{t('Alle Accounts','All accounts')}</option>{accounts.filter(account => (!query.customerId || account.customerId === query.customerId) && (!query.platform || account.platform === query.platform))
         .map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select><ChevronDown size={13}/></label>
     <div className="filter-spacer"/>
-    <label className="select-shell date-select"><CalendarDays size={15}/><select aria-label={t('Zeitraum','Date range')} value="" onChange={event => preset(event.target.value)}>
-      <option value="" disabled>{shortDate(query.start,lang)} – {shortDate(query.end,lang)}</option>
+    <label className="select-shell date-select"><CalendarDays size={15}/><select aria-label={t('Zeitraum','Date range')} disabled={loading} value="" onChange={event => void preset(event.target.value)}>
+      <option value="" disabled>{dates.format(new Date(query.start))} – {dates.format(new Date(query.end))}</option>
       <option value="1">{t('Letzter Tag','Last day')}</option><option value="2">{t('Letzte 2 Tage','Last 2 days')}</option>
       <option value="7">{t('Letzte 7 Tage','Last 7 days')}</option><option value="default">{t('Letzte 30 Tage','Last 30 days')}</option>
       <option value="90">{t('Letzte 90 Tage','Last 90 days')}</option><CalendarMonths t={t}/>
-      <option value="custom">{t('Benutzerdefiniert','Custom dates')}</option>
+      <EntirePeriodOption t={t}/><option value="custom">{t('Benutzerdefiniert','Custom dates')}</option>
     </select><ChevronDown size={13}/></label>
-    <label className="select-shell compare-select"><select aria-label={t('Vergleichszeitraum','Comparison period')} value={comparisonMode(query)} onChange={event => {
+    <label className="select-shell compare-select"><select aria-label={t('Vergleichszeitraum','Comparison period')} disabled={loading} value={comparisonMode(query)} onChange={event => {
       const mode = event.target.value as CompareMode;
       if (mode === 'custom') { setOpen('compare'); return; }
       setQuery({...query,compareMode:mode,compareStart:undefined,compareEnd:undefined});
@@ -48,26 +62,27 @@ export function FilterBar({query,setQuery,customers,accounts,lang,t}:{query:Quer
         event.preventDefault();
         const data = new FormData(event.currentTarget);
         setQuery({...query,start:String(data.get('start')),end:String(data.get('end')),...comparisonFields(data),
-          compareCustomerId:String(data.get('compareCustomer') || '') || undefined,
-          compareAccountId:String(data.get('compareAccount') || '') || undefined,
+          compareCustomerId:String(data.get('compareCustomerId') || '') || undefined,
+          compareAccountId:String(data.get('compareAccountId') || '') || undefined,
           comparePlatform:(String(data.get('comparePlatform') || '') || undefined) as Platform | undefined});
         setOpen(undefined);
       }}>
-        <PeriodFields initial={query} t={t}/>
-        <ComparisonFields initial={open === 'compare' ? {...query,compareMode:'custom'} : query} t={t}/>
-        <label>{t('Vergleichskunde','Comparison customer')}<select name="compareCustomer" defaultValue={query.compareCustomerId ?? ''}>
+        <PeriodFields initial={query} t={t} loadAvailable={() => entirePeriod(query,t)}/>
+        <ComparisonFields initial={open === 'compare' ? {...query,compareMode:'custom'} : query} t={t}
+          loadAvailable={data => entirePeriod(comparisonScope(data,query),t)}/>
+        <label>{t('Vergleichskunde','Comparison customer')}<select name="compareCustomerId" defaultValue={query.compareCustomerId ?? ''}>
           <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
           {customers.map(customer => <option value={customer.id} key={customer.id}>{customer.name}</option>)}</select></label>
         <label>{t('Vergleichsplattform','Comparison platform')}<select name="comparePlatform" defaultValue={query.comparePlatform ?? ''}>
           <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
           {platforms.map(platform => <option key={platform}>{platform}</option>)}</select></label>
-        <label className="wide">{t('Vergleichsaccount','Comparison account')}<select name="compareAccount" defaultValue={query.compareAccountId ?? ''}>
+        <label className="wide">{t('Vergleichsaccount','Comparison account')}<select name="compareAccountId" defaultValue={query.compareAccountId ?? ''}>
           <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
           {accounts.map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
         <button className="button primary wide">{t('Anwenden','Apply')}</button>
       </form>
     </Dialog>}
-  </div>;
+  </div>{error && <p className="error-text" role="alert">{error}</p>}</>;
 }
 function GlobeIcon() { return <Activity size={15}/>; }
 
@@ -88,16 +103,13 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
   const total = distribution.reduce((sum,item) => sum + (item.value ?? 0),0);
   const rows = [...(data?.accounts ?? [])].filter(account => [account.handle,account.customer,account.platform].join(' ').toLowerCase().includes(search.toLowerCase()))
     .sort((a,b) => (b[sort].value ?? -1) - (a[sort].value ?? -1));
-  const monthly = !!data && periodDays(data.query.start,data.query.end) > 62;
+  const {interval,points:chartData} = data ? metricTrend(data,active) : {interval:'day',points:[]};
+  const yearly = interval === 'year';
+  const monthly = interval === 'month';
   const monthLabel = new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : 'en-US',{month:'short',year:'2-digit',timeZone:'UTC'});
-  const chartDate = (day:string) => monthly ? monthLabel.format(new Date(day)) : shortDate(day,lang);
-  const chartData = !monthly ? data?.series ?? [] : data!.months.map(({start,metrics}) => {
-    const stat = metrics[active];
-    return {day:start,[active]:stat.complete && data!.summary[active].limitation !== 'mixedCurrency'
-      ? (stat.daily ? stat.daily.value : stat.value) : null};
-  });
-  const monthlyDaily = monthly && metrics[active][2] === 'flow';
-  const hasSeries = chartData.some(point => point[active] != null);
+  const chartDate = (day:string) => yearly ? day.slice(0,4) : monthly ? monthLabel.format(new Date(day)) : shortDate(day,lang);
+  const flow = metrics[active][2] === 'flow';
+  const hasSeries = chartData.some(point => point.value != null);
   const baseline = data ? dailyBaseline(data.summary[active]) : null;
   const dailyMetrics = [...new Set<Metric>(['views','clicks','likes','subscribersGained','impressions',...selected])]
     .filter(metric => metrics[metric][2] === 'flow');
@@ -116,9 +128,9 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
     })}</div>
     <div className="chart-grid">
       <section className="panel chart-panel">
-        <div className="panel-title"><div><h2>{t('Performance-Verlauf','Performance over time')}</h2><p>{monthlyDaily
-          ? t('Tagesdurchschnitt je Monat','Daily average by month') : monthly
-          ? t('Monatliche Werte im ausgewählten Zeitraum','Monthly values in the selected range')
+        <div className="panel-title"><div><h2>{t('Performance-Verlauf','Performance over time')}</h2><p>{yearly
+          ? flow ? t('Durchschnitt erfasster Tage je Jahresabschnitt','Average of covered days per year interval') : t('Werte je Jahresabschnitt','Values by year interval')
+          : monthly ? flow ? t('Durchschnitt erfasster Tage je Monat','Average of covered days per month') : t('Monatliche Werte','Monthly values')
           : t('Tägliche Entwicklung im ausgewählten Zeitraum','Daily performance in the selected range')}</p></div>
           <div className="chart-controls"><select aria-label={t('Aktive Kennzahl','Active metric')} value={active} onChange={event => setActive(event.target.value as Metric)}>
             {(Object.keys(metrics) as Metric[]).map(metric => <option key={metric} value={metric}>{metricLabel(metric,lang)}</option>)}</select>
@@ -129,17 +141,18 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
             {chart === 'area' ? <AreaChart data={chartData} margin={{top:12,right:14,left:-20,bottom:0}}>
               <defs><linearGradient id="chartTint" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#7958ed" stopOpacity={0.29}/><stop offset="100%" stopColor="#7958ed" stopOpacity={0.01}/></linearGradient></defs>
               <CartesianGrid vertical={false} stroke="var(--line)" strokeDasharray="4 4"/>
-              <XAxis dataKey="day" tickFormatter={chartDate} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
+              <XAxis dataKey="start" tickFormatter={chartDate} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
               <YAxis tickFormatter={value => format(value,lang,true)} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
               <Tooltip labelFormatter={value => chartDate(String(value))} formatter={value => [format(Number(value),lang),metricLabel(active,lang)]} contentStyle={{background:'var(--panel)',borderColor:'var(--line)',borderRadius:10}}/>
-              <Area type="monotone" dataKey={active} stroke="#7958ed" strokeWidth={2.6} fill="url(#chartTint)" isAnimationActive={false} connectNulls={false} dot={chartData.length === 1}/>
+              <Area type="monotone" dataKey="value" stroke="#7958ed" strokeWidth={2.6} fill="url(#chartTint)" isAnimationActive={false} connectNulls={false}
+                dot={chartData.length === 1 || chartData.some(point => point.value === null)}/>
               {baseline !== null && <ReferenceLine y={baseline} stroke="var(--muted)" strokeDasharray="5 4" ifOverflow="extendDomain"/>}
             </AreaChart> : <BarChart data={chartData} margin={{top:12,right:14,left:-20,bottom:0}}>
               <CartesianGrid vertical={false} stroke="var(--line)" strokeDasharray="4 4"/>
-              <XAxis dataKey="day" tickFormatter={chartDate} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
+              <XAxis dataKey="start" tickFormatter={chartDate} minTickGap={37} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
               <YAxis tickFormatter={value => format(value,lang,true)} tickLine={false} axisLine={false} tick={{fontSize:11,fill:'var(--muted)'}}/>
               <Tooltip labelFormatter={value => chartDate(String(value))} formatter={value => [format(Number(value),lang),metricLabel(active,lang)]} contentStyle={{background:'var(--panel)',borderColor:'var(--line)',borderRadius:10}}/>
-              <Bar dataKey={active} fill="#7958ed" radius={[4,4,0,0]} isAnimationActive={false}/>
+              <Bar dataKey="value" fill="#7958ed" radius={[4,4,0,0]} isAnimationActive={false}/>
               {baseline !== null && <ReferenceLine y={baseline} stroke="var(--muted)" strokeDasharray="5 4" ifOverflow="extendDomain"/>}
             </BarChart>}
           </ResponsiveContainer> : <div className="empty-chart"><Activity size={26}/><span>{t('Keine vollständig erfassten Werte für dieses Diagramm','No fully covered values for this chart')}</span></div>}

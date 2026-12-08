@@ -4,7 +4,7 @@ import { metricLabel, metrics, platforms, catchupModes, reportTitle, type Custom
 import { type Rule } from '../server/automation.ts';
 import type { Operate, State } from './accounts.tsx';
 import { api, Dialog, field, form, PlatformIcon, useResource, type Translate } from './ui.tsx';
-import { ComparisonFields, PeriodFields, comparisonFields } from './periods.tsx';
+import { ComparisonFields, PeriodFields, comparisonFields, comparisonScope, entirePeriod } from './periods.tsx';
 
 interface Common { state:State; lang:Language;t:Translate;operate:Operate;version:number;query:Query }
 type MetricMode = 'numbers' | 'area' | 'bar';
@@ -31,6 +31,8 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
   const initial = chosen ?? query;
   const language = preferredLanguage ?? lang;
   const group = selection.startsWith('group:') ? selection.slice(6) : undefined;
+  const reportScope = (data:FormData) => ({customerId:group ? undefined : selection || undefined,customerGroup:group,
+    platform:(field(data,'platform') || undefined) as Platform | undefined,accountId:field(data,'account') || undefined});
   const groups = [...new Set(state.customers.map(customer => customer.group).filter(Boolean))].sort();
   const selected = metricKeys.filter(metric => display[metric] !== undefined);
   const compareExpanded = !!(initial.comparePlatform || initial.compareAccountId || initial.compareCustomerId);
@@ -64,10 +66,8 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
       <form className="form-grid report-form" key={chosen?.id ?? JSON.stringify(query)} onSubmit={async event => {
         const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
         const data = form(event);
-        const accountId = field(data,'account') || undefined;
         const options = {title:customTitle?.trim() || undefined,start:field(data,'start'),end:field(data,'end'),
-          customerId:group ? undefined : selection || undefined,customerGroup:group,
-          platform:field(data,'platform') || undefined,accountId,...comparisonFields(data),
+          ...reportScope(data),...comparisonFields(data),
           compareCustomerId:field(data,'compareCustomerId') || undefined,comparePlatform:field(data,'comparePlatform') || undefined,
           compareAccountId:field(data,'compareAccountId') || undefined,metrics:selected,overviewChart:overview,
           metricCharts:Object.fromEntries(selected.flatMap(metric => display[metric] === 'numbers' ? [] : [[metric,display[metric]]])),
@@ -101,8 +101,8 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
         <label>Account<select key={selection} name="account" disabled={!!group} defaultValue={selection === scopeValue(initial) ? initial.accountId ?? '' : ''}>
           <option value="">{t('Alle Accounts','All accounts')}</option>
           {state.accounts.filter(account => !selection || account.customerId === selection).map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
-        <PeriodFields initial={initial} t={t}/>
-        <ComparisonFields initial={initial} t={t}/>
+        <PeriodFields initial={initial} t={t} loadAvailable={data => entirePeriod(reportScope(data),t)}/>
+        <ComparisonFields initial={initial} t={t} loadAvailable={data => entirePeriod(comparisonScope(data,reportScope(data)),t)}/>
         <label>Layout<select name="layout" defaultValue={chosen?.layout ?? 'standard'}><option value="standard">Standard</option><option value="compact">{t('Kompakt','Compact')}</option></select></label>
         <label>{t('Sprache','Language')}<select name="language" value={language} onChange={event => setPreferredLanguage(event.target.value as Language)}>
           <option value="de">Deutsch</option><option value="en">English</option></select></label>

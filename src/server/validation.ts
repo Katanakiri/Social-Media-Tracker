@@ -7,18 +7,19 @@ export const color = z.string().regex(/^#[0-9a-f]{6}$/i);
 export const day = z.iso.date();
 export const platform = z.enum(platforms);
 export const metric = z.enum(Object.keys(metrics) as [keyof typeof metrics, ...(keyof typeof metrics)[]]);
-export const scope = z.object({
-  start: day, end: day, compareStart: day.optional(), compareEnd: day.optional(),
-  compareMode: z.enum(compareModes).optional(),
+export const accountScope = z.object({
   customerId: id.optional(), customerGroup:z.string().trim().min(1).max(80).optional(),
   accountId: id.optional(), platform: platform.optional(),
+});
+export const scope = accountScope.extend({
+  start: day, end: day, compareStart: day.optional(), compareEnd: day.optional(),
+  compareMode: z.enum(compareModes).optional(),
   compareCustomerId: id.optional(), compareAccountId: id.optional(), comparePlatform: platform.optional(),
 });
 export function checkRange(query: z.infer<typeof scope>) {
   if (query.compareMode === 'custom' && (!query.compareStart || !query.compareEnd)) return false;
   const windows = [[query.start, query.end], [query.compareStart, query.compareEnd]];
-  return windows.every(([start, end]) => !start && !end || !!start && !!end
-    && start <= end && Date.parse(end) - Date.parse(start) <= 366 * 86400000);
+  return windows.every(([start, end]) => !start && !end || !!start && !!end && start <= end);
 }
 export const reportOptions = scope.extend({
   title: name.optional(), metrics: z.array(metric).min(1).max(Object.keys(metrics).length), chart: z.enum(['area','bar','donut']).default('area'),

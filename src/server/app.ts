@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { openStore, addObservations, seedDemo, transaction } from './store.ts';
-import { analyze, accountList } from './analysis.ts';
+import { analyze, accountList, availablePeriod } from './analysis.ts';
 import { SecretStore } from './secrets.ts';
 import { Connectors, ProviderError, supportedProviders } from './connectors.ts';
 import { archiveReport, archiveSeparateReports, groupCustomers, makePdf } from './reports.ts';
@@ -15,7 +15,7 @@ import { saveBackup } from './backup.ts';
 import { exportRows, inspectImport, readImport } from './files.ts';
 import { Automation, inheritedRule, ruleList, type Rule } from './automation.ts';
 import { nextDue } from './schedule.ts';
-import { color, httpUrl, id, logo, metric, name, platform, reportOptions, row, scope, checkRange } from './validation.ts';
+import { accountScope, color, httpUrl, id, logo, metric, name, platform, reportOptions, row, scope, checkRange } from './validation.ts';
 import { catchupModes, dashboardRange, observationFields, today, type Account, type Customer, type ReportOptions } from '../shared/model.ts';
 
 const payload = <T>(schema: z.ZodType<T>, value: unknown): T => schema.parse(value);
@@ -181,6 +181,7 @@ export async function makeApp(options: Options = {}) {
     return {ok:true};
   });
   app.get('/api/analysis',async request => analyze(db,payload(scope.refine(checkRange),{...dashboardRange(),...(request.query as object)})));
+  app.get('/api/analysis/available-period',async request => ({period:availablePeriod(db,payload(accountScope,request.query))}));
   app.get('/api/contents',async request => {
     const filters = payload(z.object({customerId:id.optional(),accountId:id.optional(),platform:platform.optional(),
       start:z.iso.date().optional(),end:z.iso.date().optional(),search:z.string().max(150).default(''),
@@ -297,8 +298,8 @@ export async function makeApp(options: Options = {}) {
   });
   app.post('/api/accounts/:id/sync',async request => {
     const account = requireAccount(payload(identifier,request.params).id);
-    const query = payload(scope.refine(checkRange),{...dashboardRange(),...(request.body as object)});
-    return connectors.sync(account.id,account.platform,query.start,query.end);
+    const query = payload(scope.extend({refreshExisting:z.boolean().default(false)}).refine(checkRange),{...dashboardRange(),...(request.body as object)});
+    return connectors.sync(account.id,account.platform,query.start,query.end,{refreshExisting:query.refreshExisting});
   });
   app.post('/api/accounts/:id/disconnect',async request => {
     const account = requireAccount(payload(identifier,request.params).id);

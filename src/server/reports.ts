@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 import { accountList, analyze } from './analysis.ts';
 import { dailyBaseline, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
-import { periodDays } from '../shared/periods.ts';
+import { metricTrend } from '../shared/periods.ts';
 import { transaction } from './store.ts';
 
 const ink = '#18243b';
@@ -64,18 +64,20 @@ function selectedCharts(analysis:Analysis, options:ReportOptions):ReportChart[] 
     return plan;
   }
   const metric = options.chart === 'donut' ? 'views'
-    : options.metrics.find(key => analysis.series.some(point => point[key] != null)) ?? options.metrics[0];
+    : options.metrics.find(key => metricTrend(analysis,key).points.some(point => point.value != null)) ?? options.metrics[0];
   return [{kind:options.chart,metric}];
 }
 
 function chart(doc:Doc, analysis:Analysis, options:ReportOptions, selection:ReportChart, t:Translate, formats:NumberFormats, x:number,y:number,width:number) {
-  const monthly = periodDays(options.start,options.end) > 62;
   const {kind,metric} = selection;
+  const {interval,points} = metricTrend(analysis,metric);
+  const flow = metrics[metric][2] === 'flow';
   const title = kind === 'donut' ? t('Aufrufe je Plattform','Views by platform') : metricLabel(metric,options.language);
-  const interval = monthly ? metrics[metric][2] === 'flow'
-    ? t('Tagesdurchschnitt je Monat','Daily average by month') : t('Monatswerte','Monthly values') : t('Tageswerte','Daily values');
+  const aggregation = interval === 'year' ? flow ? t('Ø erfasste Tage je Jahresabschnitt','Average of covered days per year interval') : t('Werte je Jahresabschnitt','Values by year interval')
+    : interval === 'month' ? flow ? t('Ø erfasste Tage je Monat','Average of covered days per month') : t('Monatswerte','Monthly values')
+    : t('Tageswerte','Daily values');
   const caption = kind === 'donut' ? t('Anteile im ausgewählten Zeitraum','Shares for the selected period')
-    : (kind === 'bar' ? t('Balkendiagramm','Bar chart') : t('Liniendiagramm','Line chart')) + '  ·  '+interval;
+    : (kind === 'bar' ? t('Balkendiagramm','Bar chart') : t('Liniendiagramm','Line chart')) + '  ·  '+aggregation;
   text(doc,title,x,y,width,{size:17,bold:true,height:23});
   text(doc,caption,x,y+25,width-165,{size:9,color:muted});
   const top = y+51;
@@ -111,11 +113,6 @@ function chart(doc:Doc, analysis:Analysis, options:ReportOptions, selection:Repo
     text(doc,formats.compact.format(total),cx-31,cy-7,62,{size:12,bold:true,align:'center'});
     return;
   }
-  const points = monthly ? analysis.months.map(month => {
-    const stat = month.metrics[metric];
-    return {day:month.start,value:stat.complete && analysis.summary[metric].limitation !== 'mixedCurrency'
-      ? (stat.daily ? stat.daily.value : stat.value) : null};
-  }) : analysis.series.map(point => ({day:point.day,value:point[metric] ?? null}));
   if (!points.some(point => point.value != null)) {
     text(doc,t('Keine vollständig erfassten Werte für dieses Diagramm','No fully covered values for this chart'),x,top+30,width,{color:muted});
     return;
@@ -151,12 +148,15 @@ function chart(doc:Doc, analysis:Analysis, options:ReportOptions, selection:Repo
     }
   });
   const locale = options.language === 'de' ? 'de-DE' : 'en-US';
-  const date = new Intl.DateTimeFormat(locale,monthly ? {month:'short',year:'2-digit',timeZone:'UTC'}
+  const date = new Intl.DateTimeFormat(locale,interval === 'month' ? {month:'short',year:'2-digit',timeZone:'UTC'}
     : {day:'numeric',month:'short',timeZone:'UTC'});
   const marks = new Set(Array.from({length:Math.min(5,points.length)},(_,i) =>
     Math.round(i*(points.length-1)/Math.max(1,Math.min(5,points.length)-1))));
   for (const index of marks) {
-    text(doc,date.format(new Date(points[index].day)),Math.min(position(index)-31,right-55),top+height+7,62,{size:8,color:muted,align:'center'});
+    const point = points[index];
+    const startYear = point.start.slice(0,4), endYear = point.end.slice(0,4);
+    const label = interval === 'year' ? (startYear === endYear ? startYear : startYear+'–'+endYear) : date.format(new Date(point.start));
+    text(doc,label,Math.max(x,Math.min(position(index)-31,right-55)),top+height+7,62,{size:8,color:muted,align:'center'});
   }
 }
 

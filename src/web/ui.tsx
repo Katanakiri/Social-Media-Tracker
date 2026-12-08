@@ -84,15 +84,16 @@ export async function fileData(file:File,max = 4_000_000) {
   });
 }
 
-export function useResource<T>(url: string, version: number) {
+export function useResource<T>(url: string, version: number, enabled = true) {
   const [state,setState] = useState<{data?:T; loading:boolean; error?:string}>({loading:true});
   useEffect(() => {
+    if (!enabled) return;
     let current = true;
     setState(previous => ({...previous,loading:true,error:undefined}));
     void api<T>(url).then(data => { if (current) setState({data,loading:false}); })
       .catch(error => { if (current) setState({error:error.message,loading:false}); });
     return () => { current = false; };
-  },[url,version]);
+  },[url,version,enabled]);
   return state;
 }
 

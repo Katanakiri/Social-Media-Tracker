@@ -68,6 +68,7 @@ export interface Analysis {
   accounts: Array<Account & { customer: string; views: Summary; likes: Summary; followers: Summary }>;
   byPlatform: Array<{ name: Platform; value: number | null; complete: boolean }>;
   months: MonthSummary[];
+  yearRanges?: MonthSummary[];
 }
 export const catchupModes = ['archive', 'latest', 'all', 'review', 'skip'] as const;
 export type Catchup = typeof catchupModes[number];

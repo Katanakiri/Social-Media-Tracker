@@ -439,6 +439,7 @@ test('reports catch up idempotently and log review, skip, and latest decisions',
 });
 
 test('TikTok and Meta use separate authorization and asset discovery paths',async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-07T08:00:00Z')});
   const {app,db} = await makeApp({database:':memory:',assets:false});
   t.after(() => app.close());
   t.mock.method(globalThis,'fetch',async (input:URL | string,options?:RequestInit) => {

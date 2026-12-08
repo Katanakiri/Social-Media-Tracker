@@ -162,7 +162,7 @@ export class Automation {
                 const outcomes = await Promise.allSettled(accounts.map(account => {
                   // Recent YouTube reports can arrive after the initial scheduled fetch.
                   const from = account.platform === 'YouTube' && !missed ? dayOffset(start,-youtubeReportingLagDays) : start;
-                  return this.#connectors.sync(account.id,account.platform,from,end,missed);
+                  return this.#connectors.sync(account.id,account.platform,from,end,{historical:missed});
                 }));
                 const failures = outcomes.filter(outcome => outcome.status === 'rejected').length;
                 if (failures) throw new Error(failures + ' account syncs failed or cannot be backfilled');

@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Cable, ChevronRight, CircleCheck, ExternalLink, Plus, RefreshCw, Settings2, Trash2, Users, X } from 'lucide-react';
 import { dayOffset, metricLabel, metrics, observationFields, platforms, statuses, today, type Account, type Content, type Customer, type ImportMapping, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
 import { api, Dialog, field, fileData, form, format, isSafeUrl, optionalNumber, PlatformIcon, useResource, type Translate } from './ui.tsx';
+import { entirePeriod, PeriodFields } from './periods.tsx';
 
 export interface State {
   customers:Customer[]; accounts:Array<Account & {customer:string}>; supported:Platform[];
@@ -350,7 +351,9 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
   const [pending,setPending] = useState(() => new URLSearchParams(location.search).get('chooseAccount'));
   const [disconnect,setDisconnect] = useState<Account>();
   const [logs,setLogs] = useState<string>();
-  const [loading,setLoading] = useState<string>();
+  const [syncAccount,setSyncAccount] = useState<Account>();
+  const [syncing,setSyncing] = useState(false);
+  const [syncNotice,setSyncNotice] = useState('');
   const [authorizing,setAuthorizing] = useState(false);
   const results = useResource<Array<{time:string;status:string;message:string}>>(logs ? '/accounts/'+logs+'/logs' : '/notices',version);
   const local = ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
@@ -389,18 +392,37 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
             {configured.includes(account.platform) && (!account.connectionStatus || account.connectionStatus === 'reauthorize') &&
               <button className="button secondary small-btn" disabled={!local || authorizing} onClick={() => void begin('/accounts/'+account.id+'/connect',{})}>
                 {account.connectionStatus ? t('Erneut anmelden','Sign in again') : t('Account verbinden','Connect account')}</button>}
-            {account.connectionStatus && <>{account.connectionStatus !== 'reauthorize' && <button className="button secondary small-btn" disabled={loading === account.id} onClick={async () => {
-              setLoading(account.id);
-              await operate(() => api('/accounts/'+account.id+'/sync','POST',{start:query.start,end:query.end}),
-                t('Abruf abgeschlossen','Sync completed'));
-              setLoading(undefined);
-            }}><RefreshCw size={15}/>{loading === account.id ? t('Ruft ab …','Syncing…') : t('Jetzt abrufen','Sync now')}</button>}
+            {account.connectionStatus && <>{account.connectionStatus !== 'reauthorize' && <button className="button secondary small-btn"
+              onClick={() => {setSyncNotice('');setSyncAccount(account);}}><RefreshCw size={15}/>{t('Jetzt abrufen','Sync now')}</button>}
             <button className="text-btn" onClick={() => setLogs(account.id)}>{t('Protokoll','Log')}</button>
             <button className="icon-btn" title={t('Verbindung trennen','Disconnect')} onClick={() => setDisconnect(account)}><X size={16}/></button></>}</div></td></tr>)}
         {!state.accounts.some(account => !account.demo) && <tr><td colSpan={5} className="table-empty">{t('Verbinde einen Account mit einem Kundenprofil.',
           'Connect an account to a customer profile.')}</td></tr>}
       </tbody></table></div>
     </section>
+    {syncAccount && <Dialog title={t('Daten abrufen','Sync data')} onClose={() => {if (!syncing) setSyncAccount(undefined);}}>
+      <p>{syncAccount.connectionLabel || syncAccount.handle} · {syncAccount.platform}</p>
+      {syncNotice ? <p role="status">{syncNotice}</p> : <form className="form-grid" onSubmit={async event => {
+        const values = form(event);
+        setSyncing(true);
+        const ok = await operate(async () => {
+          const result = await api<{history?:'limited'|'snapshots'}>('/accounts/'+syncAccount.id+'/sync','POST',
+            {start:field(values,'start'),end:field(values,'end'),refreshExisting:values.has('refreshExisting')});
+          if (result.history === 'limited') setSyncNotice(t('Abruf abgeschlossen. Für Teile des Zeitraums bietet die Plattform keine Historie an.',
+            'Sync completed. Parts of this range are outside the provider’s available history.'));
+          else if (result.history === 'snapshots') setSyncNotice(t('Abruf abgeschlossen. Dieser Anbieter liefert hier aktuelle Momentaufnahmen.',
+            'Sync completed. This integration provides current snapshots.'));
+          else setSyncAccount(undefined);
+        },t('Abruf abgeschlossen','Sync completed'));
+        if (ok) setLogs(undefined);
+        setSyncing(false);
+      }}>
+        <PeriodFields initial={query} t={t} loadAvailable={() => entirePeriod({accountId:syncAccount.id},t)}/>
+        {['YouTube','Instagram'].includes(syncAccount.platform) && <label className="wide choice"><input name="refreshExisting" type="checkbox"/>
+          {t('Bereits erfasste Historie erneut abrufen','Refresh previously recorded history')}</label>}
+        <button className="button primary wide" disabled={syncing}><RefreshCw size={15}/>{syncing ? t('Ruft ab …','Syncing…') : t('Abruf starten','Start sync')}</button>
+      </form>}
+    </Dialog>}
     {openConnect && <Dialog title={t('Account verbinden','Connect account')} onClose={() => {setOpenConnect(false);close('connectCustomer');}}>
       <form className="form-grid" onSubmit={event => {
         const data = form(event);

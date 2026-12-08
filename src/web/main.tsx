@@ -37,7 +37,7 @@ function App() {
   const t = (de:string,en:string) => language === 'de' ? de : en;
   const {data:state=emptyState,error:stateError} = useResource<State>('/state',version);
   const params = new URLSearchParams(Object.entries(query).filter((entry): entry is [string,string] => !!entry[1]));
-  const analysis = useResource<Analysis>('/analysis?'+params,version);
+  const analysis = useResource<Analysis>('/analysis?'+params,version,page === 'dashboard');
   const current = pages.find(item => item.id === page)!;
   const filterable = page === 'dashboard' || page === 'contents';
   const searching = filterable || page === 'customers';

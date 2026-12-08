@@ -124,7 +124,7 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
       const stat = data?.summary[metric], Icon = kpiIcons[metric];
       return <button className="stat-card" key={metric} onClick={() => setActive(metric)} data-active={active === metric}>
         <div className="stat-top"><span className={'stat-icon tone-'+(index%4)}><Icon size={19}/></span><Change stat={stat} lang={lang} t={t} perDay={metrics[metric][2] === 'flow'}/></div>
-        <span className="stat-label">{metricLabel(metric,lang)}</span><strong>{amount(stat,metric,lang,true)}</strong>
+        <span className="stat-label">{metricLabel(metric,lang)}</span><strong>{amount(stat,metric,lang)}</strong>
         <Coverage stat={stat} t={t}/>
       </button>;
     })}</div>

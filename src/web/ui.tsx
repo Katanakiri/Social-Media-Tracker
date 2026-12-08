@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowDownRight, ArrowUpRight, Facebook, Instagram, Linkedin, Music2, Twitch, Youtube, AtSign, Globe2, X as XIcon } from 'lucide-react';
-import { isPartialValue, type Language, type Metric, type Platform, type Summary } from '../shared/model.ts';
+import type { Language, Metric, Platform, Summary } from '../shared/model.ts';
 
 export type Translate = (de: string, en: string) => string;
 export const colors: Record<Platform,string> = {YouTube:'#fa627b',Instagram:'#a477ed',TikTok:'#31baa9',Facebook:'#668cf0',
@@ -12,10 +12,9 @@ export const format = (n: number | null | undefined, lang: Language, compact = f
 export const shortDate = (value: string, lang: Language) =>
   new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : 'en-US',{month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(value));
 
-export function amount(stat: Summary | undefined, metric: Metric, lang: Language, compact = false) {
+export function amount(stat: Summary | undefined, metric: Metric, lang: Language) {
   if (stat?.value == null) return '—';
-  const qualifier = isPartialValue(stat.value,stat.coverage) ? (lang === 'de' ? 'Teilwert ' : 'Partial ') : '';
-  return qualifier + format(stat.value,lang,compact) + (stat.currency ? ' ' + stat.currency : metric === 'engagement' ? '%' : '');
+  return format(stat.value,lang) + (stat.currency ? ' ' + stat.currency : metric === 'engagement' ? '%' : '');
 }
 
 export function PlatformIcon({platform}:{platform:Platform}) {

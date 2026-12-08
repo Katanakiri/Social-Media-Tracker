@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 import { accountList, analyze } from './analysis.ts';
-import { dailyBaseline, incompleteTotal, isPartialValue, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
+import { dailyBaseline, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
 import { metricTrend } from '../shared/periods.ts';
 import { transaction } from './store.ts';
 
@@ -39,10 +39,6 @@ function scopeName(db:DatabaseSync, scope:Partial<Query>, t:Translate) {
 
 function metricValue(value:number | null, metric:Metric, currency:string, number:Intl.NumberFormat) {
   return value == null ? '—' : number.format(value) + (currency ? ' '+currency : metric === 'engagement' ? '%' : '');
-}
-
-function periodValue(value:number|null, coverage:Summary['coverage'], metric:Metric, currency:string, number:Intl.NumberFormat,t:Translate) {
-  return (isPartialValue(value,coverage) ? t('Teilwert ','Partial ') : '') + metricValue(value,metric,currency,number);
 }
 
 function delta(value:number | null, number:Intl.NumberFormat, suffix:string = '') {
@@ -221,16 +217,6 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
   text(doc,t('VERGLEICHSZEITRAUM','COMPARISON PERIOD'),compareX,118,sectionWidth,{size:8,color:'#aebdd6',bold:true});
   text(doc,compareName,compareX,131,sectionWidth,{size:10,color:'#ffffff',bold:true});
   text(doc,analysis.query.compareStart+'  –  '+analysis.query.compareEnd,compareX,148,sectionWidth,{size:10,color:'#dbe3f1'});
-  const partial = options.metrics.some(metric => incompleteTotal(analysis.summary[metric].coverage));
-  const verified = options.metrics.some(metric => analysis.summary[metric].coverage.totalVerified);
-  const excluded = options.metrics.some(metric => analysis.summary[metric].coverage.beforeCreation);
-  const notes = [
-    partial && t('Unvollständige Datenabdeckung im gewählten Zeitraum','Incomplete data coverage in the selected period'),
-    !partial && verified && t('YouTube hat Summen trotz lückenhafter Tageswerte bestätigt','YouTube totals verified with gaps in daily values'),
-    excluded && t('Tage vor Accounterstellung sind ausgeschlossen','Days before account creation are excluded'),
-  ].filter(Boolean);
-  if (notes.length) text(doc,notes.join('  ·  '),x,165,width,{size:8,color:partial ? '#f8d49a' : '#dbe3f1',bold:true});
-
   text(doc,t('Kennzahlen auf einen Blick','Key metrics at a glance'),x,headerHeight+21,width,{size:17,bold:true,height:23});
   const cards = options.metrics.slice(0,compact ? 4 : 6);
   const spacing = 12, cardWidth = (width-spacing)/2, cardHeight = compact ? 73 : 83;
@@ -248,7 +234,7 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       text(doc,(stat.daily ? 'Ø ' : '')+delta(change,number,'%'),badge+2,top+14,badgeWidth-15,
         {size:8,bold:true,align:'center',color:change < 0 ? '#a92c4c' : '#11724f'});
     }
-    text(doc,periodValue(stat.value,stat.coverage,metric,stat.currency,number,t),left+12,top+27,cardWidth-24,{size:20,bold:true,height:24});
+    text(doc,metricValue(stat.value,metric,stat.currency,number),left+12,top+27,cardWidth-24,{size:20,bold:true,height:24});
     const average = stat.daily?.value != null
       ? 'Ø '+metricValue(stat.daily.value,metric,stat.currency,number)+t(' / Tag',' / day') : '';
     const coverage = coverageText(stat.coverage,t);
@@ -278,8 +264,8 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
     doc.addPage();
     doc.rect(0,0,doc.page.width,6).fill(options.color);
     text(doc,t('Vergleich im Detail','Comparison details'),x,39,width,{size:24,bold:true,height:33});
-    text(doc,t('Teilwerte umfassen die erfassten Daten. Änderungen erfordern vollständige, vergleichbare Zeiträume.',
-      'Partial values only include recorded data. Changes require complete, comparable periods.'),x,78,width,{size:9,color:muted,height:25});
+    text(doc,t('Änderungen erfordern vollständige, vergleichbare Zeiträume.',
+      'Changes require complete, comparable periods.'),x,78,width,{size:9,color:muted,height:25});
     const columns = [x+9,x+145,x+274,x+408];
     doc.roundedRect(x,109,width,30,6).fill(ink);
     [t('Kennzahl','Metric'),t('Zeitraum','Selected period'),t('Vergleich','Comparison'),t('Änderung','Change')].forEach((label,index) =>
@@ -293,8 +279,8 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       text(doc,metricLabel(metric,options.language),columns[0],top+7,129,{size:9,bold:true,height:24});
       const sources = stat.sources.map(source => sourceLabel(source,options.language)).join(', ');
       if (sources) text(doc,sources,columns[0],top+31,125,{size:7,color:muted});
-      text(doc,periodValue(stat.value,stat.coverage,metric,stat.currency,number,t),columns[1],top+7,121,{size:11,bold:true});
-      text(doc,periodValue(stat.previous,stat.previousCoverage,metric,stat.previousCurrency,number,t),columns[2],top+7,123,{size:11,bold:true});
+      text(doc,metricValue(stat.value,metric,stat.currency,number),columns[1],top+7,121,{size:11,bold:true});
+      text(doc,metricValue(stat.previous,metric,stat.previousCurrency,number),columns[2],top+7,123,{size:11,bold:true});
       text(doc,coverageText(stat.coverage,t,true),columns[1],top+23,121,{size:8,color:muted});
       text(doc,coverageText(stat.previousCoverage,t,true),columns[2],top+23,123,{size:8,color:muted});
       if (showDaily) {
@@ -328,7 +314,7 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
         const stat = individual.summary[metric], y = 132+index*46;
         if (index%2 === 0) doc.rect(x,y,width,45).fill(pale);
         text(doc,metricLabel(metric,options.language),x+10,y+9,230,{size:11,bold:true});
-        text(doc,periodValue(stat.value,stat.coverage,metric,stat.currency,number,t),x+245,y+9,132,{size:11,bold:true});
+        text(doc,metricValue(stat.value,metric,stat.currency,number),x+245,y+9,132,{size:11,bold:true});
         text(doc,coverageText(stat.coverage,t,true),x+383,y+9,126,{size:9,color:muted});
         const gaps = gapText(stat.coverage,t);
         if (gaps) text(doc,gaps,x+383,y+22,126,{size:7,color:muted,height:21});

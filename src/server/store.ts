@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { dayOffset, today, type Observation } from '../shared/model.ts';
 
 const workspace = 'local';
-export const databaseVersion = 5;
+export const databaseVersion = 6;
 const migration = `
   CREATE TABLE workspaces(id TEXT PRIMARY KEY, actor TEXT NOT NULL);
   INSERT INTO workspaces VALUES ('local','operator');
@@ -71,7 +71,7 @@ export function openStore(path: string) {
     db.close();
     throw new Error('Unsupported database version');
   }
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000');
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA busy_timeout=5000');
   if (version < databaseVersion) transaction(db, () => {
     if (version === 0) db.exec(migration);
     if (version < 2) db.exec(`ALTER TABLE customers ADD COLUMN email TEXT NOT NULL DEFAULT '';
@@ -92,6 +92,19 @@ export function openStore(path: string) {
         WHERE source='api' AND status='unavailable' AND accountId IN (SELECT id FROM accounts WHERE platform='YouTube')
         AND metric IN ('views','likes','comments','shares','watchMinutes','retention','subscribersGained','revenue');
       PRAGMA user_version=5;`);
+    if (version < 6) db.exec(`
+      ALTER TABLE accounts ADD COLUMN monitoring INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE youtube_public_samples(
+        accountId TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        day TEXT NOT NULL, capturedAt INTEGER NOT NULL, views INTEGER, subscribers INTEGER, videos INTEGER,
+        PRIMARY KEY(accountId,day)
+      ) WITHOUT ROWID;
+      CREATE INDEX youtube_public_sample_age ON youtube_public_samples(capturedAt);
+      CREATE TABLE youtube_public_reports(
+        reportId TEXT PRIMARY KEY REFERENCES reports(id) ON DELETE CASCADE,
+        expiresAt INTEGER NOT NULL, accountIds TEXT NOT NULL
+      ) WITHOUT ROWID;
+      PRAGMA user_version=6;`);
   });
   return db;
 }

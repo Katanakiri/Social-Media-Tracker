@@ -95,7 +95,7 @@ export class HistoryBackfill {
     for (const [selection,period] of [[accounts,query],[comparison,comparisonPeriod(query)]] as const) {
       for (const account of selection) {
         if (this.#stopped) return;
-        if (this.#retry.has(account.id) || this.#verificationRetry.has(account.id)
+        if (account.monitoring || this.#retry.has(account.id) || this.#verificationRetry.has(account.id)
           || (account.connectionStatus !== 'connected' && account.connectionStatus !== 'error')) continue;
         const range = youtubeVerificationRange(account,period);
         if (!range) continue;
@@ -119,7 +119,7 @@ export class HistoryBackfill {
     const windows = new Map<string,{account:Account;periods:Period[]}>();
     const select = (items:Account[],period:Period) => {
       for (const account of items) {
-        if (!account.externalId || !account.connectionStatus || account.connectionStatus === 'reauthorize' || !dailyHistory(account.platform)) continue;
+        if (account.monitoring || !account.externalId || !account.connectionStatus || account.connectionStatus === 'reauthorize' || !dailyHistory(account.platform)) continue;
         const entry = windows.get(account.id) ?? {account,periods:[]};
         entry.periods.push(period);
         windows.set(account.id,entry);

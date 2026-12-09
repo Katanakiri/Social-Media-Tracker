@@ -304,11 +304,12 @@ test('YouTube refills delayed days and renews persisted authorization after rest
 
   await instance.app.close();
   const priorVersion = new DatabaseSync(join(data,'tracker.sqlite'));
-  try { priorVersion.exec(`ALTER TABLE accounts DROP COLUMN createdAt; DROP TABLE youtube_totals;
+  try { priorVersion.exec(`ALTER TABLE accounts DROP COLUMN createdAt; ALTER TABLE accounts DROP COLUMN monitoring;
+    DROP TABLE youtube_public_samples; DROP TABLE youtube_public_reports; DROP TABLE youtube_totals;
     UPDATE observations SET status='unavailable' WHERE status='notReturned'; PRAGMA user_version=3`); }
   finally { priorVersion.close(); }
   instance = await makeApp({data,assets:false});
-  assert.equal(instance.db.prepare('PRAGMA user_version').get()?.user_version,5);
+  assert.equal(instance.db.prepare('PRAGMA user_version').get()?.user_version,6);
   const state = (await call('/state')).json();
   assert.equal(state.customers[0].email,'reports@example.org');
   assert.equal(state.customers[0].group,'Local group');

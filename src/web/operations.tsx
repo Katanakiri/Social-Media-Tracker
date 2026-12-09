@@ -90,7 +90,8 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
           const {id} = await api<{id:string}>('/reports','POST',options);
           const reports = await api<Report[]>('/reports');
           const report = reports.find(item => item.id === id);
-          if (report) setSending(report);
+          if (report?.publicExpiresAt) setPreview('/api/reports/'+id+'/pdf');
+          else if (report) setSending(report);
         },t('Bericht archiviert','Report archived'));
         else await operate(async () => {
           if (action !== 'template') await prepare();
@@ -112,7 +113,8 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
           {platforms.map(platform => <option key={platform}>{platform}</option>)}</select></label>
         <label>Account<select key={selection} name="account" disabled={!!group} defaultValue={selection === scopeValue(initial) ? initial.accountId ?? '' : ''}>
           <option value="">{t('Alle Accounts','All accounts')}</option>
-          {state.accounts.filter(account => !selection || account.customerId === selection).map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
+          {state.accounts.filter(account => !selection || account.customerId === selection).map(account => <option value={account.id} key={account.id}>
+            {account.platform} · {account.monitoring ? account.connectionLabel || account.handle : account.handle}{!!account.monitoring && ' · '+t('Öffentlich','Public')}</option>)}</select></label>
         <PeriodFields initial={initial} t={t} loadAvailable={data => entirePeriod(reportScope(data),t)}/>
         <ComparisonFields initial={initial} t={t} loadAvailable={data => entirePeriod(comparisonScope(data,reportScope(data)),t)}/>
         <label>Layout<select name="layout" defaultValue={chosen?.layout ?? 'standard'}><option value="standard">Standard</option><option value="compact">{t('Kompakt','Compact')}</option></select></label>
@@ -130,7 +132,7 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
               {platforms.map(platform => <option key={platform}>{platform}</option>)}</select></label>
             <label className="wide">{t('Vergleichsaccount','Comparison account')}<select name="compareAccountId" defaultValue={initial.compareAccountId ?? ''}>
               <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
-              {state.accounts.map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
+              {state.accounts.map(account => <option value={account.id} key={account.id}>{account.platform} · {account.monitoring ? account.connectionLabel || account.handle : account.handle}</option>)}</select></label>
           </div>
         </details>
         <fieldset className="wide report-metrics">
@@ -162,12 +164,13 @@ export function ReportsPage({state,lang,t,operate,version,query}:Common) {
     <section className="panel section-panel full"><div className="panel-title"><div><h2>{t('Berichtsarchiv','Report archive')}</h2>
       <p>{t('Gespeicherte PDFs und Versandstatus','Saved PDFs and delivery status')}</p></div><Archive size={21}/></div>
       <div className="table-scroll"><table><thead><tr><th>{t('Bericht','Report')}</th><th>{t('Zeitraum','Range')}</th><th>Status</th><th>PDF</th></tr></thead><tbody>
-        {(archive ?? []).map(report => <tr key={report.id}><td><b>{report.title}</b><small>{report.created.slice(0,10)}</small></td>
+        {(archive ?? []).map(report => <tr key={report.id}><td><b>{report.title}</b><small>{report.created.slice(0,10)}</small>
+          {!!report.publicExpiresAt && <small>{t('Monitoring · Ablauf (UTC)','Monitoring · expires (UTC)')} · {new Date(report.publicExpiresAt).toISOString().slice(0,16).replace('T',' ')}</small>}</td>
           <td>{report.start} – {report.end}</td><td><span className="badge">{deliveryLabel(report.delivery,t)}</span></td><td><div className="inline">
             <button type="button" className="icon-btn" title={t('Vorschau','Preview')} onClick={() => setPreview('/api/reports/'+report.id+'/pdf')}><Eye size={17}/></button>
             <a className="icon-btn" title={t('PDF herunterladen','Download PDF')} href={'/api/reports/'+report.id+'/pdf'} download><ArrowDownToLine size={17}/></a>
             {report.delivery === 'review' && <button className="button secondary small-btn" onClick={() => void operate(() => api('/reports/'+report.id+'/approve','POST',{}),t('Versand verarbeitet','Delivery processed'))}>{t('Zeitplan-Versand freigeben','Approve scheduled delivery')}</button>}
-            {!['review','queued'].includes(report.delivery) && !!report.customerIds?.length &&
+            {!report.publicExpiresAt && !['review','queued'].includes(report.delivery) && !!report.customerIds?.length &&
               <button className="button secondary small-btn" onClick={() => setSending(report)}><Mail size={15}/>{t('Per E-Mail senden','Send by email')}</button>}
           </div></td></tr>)}
         {!archive?.length && <tr><td className="table-empty" colSpan={4}>{t('Noch keine archivierten Berichte','No archived reports yet')}</td></tr>}
@@ -356,14 +359,14 @@ function EditPlatformIntegration({provider,callback,t,operate,close}:{provider:P
     {settings && <form className="form-grid" onSubmit={async event => {
       const data = form(event);
       setBusy(true);
-      if (await operate(() => api(path,'PUT',{clientId:field(data,'clientId'),clientSecret:field(data,'clientSecret') || undefined,
+      if (await operate(() => api(path,'PUT',{clientId:field(data,'clientId') || undefined,clientSecret:field(data,'clientSecret') || undefined,
         apiKey:data.has('clearApiKey') ? '' : field(data,'apiKey') || undefined,redirect:field(data,'redirect') || null,
         graphVersion:field(data,'graphVersion') || null,monetary:data.has('monetary'),demographics:data.has('demographics')}),
         t('Plattform-Integration gespeichert','Platform integration saved'))) close();
       setBusy(false);
     }}>
-      {provider === 'YouTube' && <><p className="muted wide">{t('Aktiviere YouTube Data API v3 und YouTube Analytics API im selben Google-Cloud-Projekt. Verwende einen OAuth-Client vom Typ Desktop-App.',
-        'Enable YouTube Data API v3 and YouTube Analytics API in the same Google Cloud project. Use a Desktop app OAuth client.')}</p>
+      {provider === 'YouTube' && <><p className="muted wide">{t('Für öffentliches Monitoring genügt ein Schlüssel für die YouTube Data API v3. Für verbundene Kanäle aktiviere zusätzlich die YouTube Analytics API und verwende einen Desktop-OAuth-Client.',
+        'For public monitoring, use a YouTube Data API v3 key. For connected channels, also enable the YouTube Analytics API and use a Desktop OAuth client.')}</p>
         <label className="wide">{t('Google-Desktop-JSON laden','Load Google Desktop JSON')}
           <input type="file" accept=".json,application/json" onChange={event => {
             const file = event.target.files?.[0];
@@ -380,16 +383,16 @@ function EditPlatformIntegration({provider,callback,t,operate,close}:{provider:P
             });
           }}/></label></>}
       <label>{t('Client-ID','Client ID')}<input key={desktop?.clientId ?? 'manual-id'} name="clientId"
-        defaultValue={desktop?.clientId ?? settings.clientId} required autoComplete="off"/></label>
+        defaultValue={desktop?.clientId ?? settings.clientId} required={provider !== 'YouTube'} autoComplete="off"/></label>
       <label>{t('Client-Secret','Client secret')}<input key={desktop?.clientSecret ?? 'manual-secret'} type="password" name="clientSecret"
-        defaultValue={desktop?.clientSecret} required={!settings.hasClientSecret} autoComplete="new-password"
+        defaultValue={desktop?.clientSecret} required={provider !== 'YouTube' && !settings.hasClientSecret} autoComplete="new-password"
         placeholder={settings.hasClientSecret ? t('Gespeichert','Saved') : undefined}/></label>
       <label className="wide">{t('Callback-Adresse','Callback address')}<input name="redirect" type="url" placeholder={callback}
         defaultValue={settings.redirect}/></label>
       <p className="hint wide">{t('Standardadresse für diese Installation','Default address for this installation')}<br/><code>{callback}</code></p>
       {(provider === 'Instagram' || provider === 'Facebook') && <label>Graph API<input name="graphVersion" placeholder="v24.0" defaultValue={settings.graphVersion}/></label>}
       {provider === 'YouTube' && <>
-        <label className="wide">{t('API-Schlüssel für späteres öffentliches Monitoring','API key for future public monitoring')}
+        <label className="wide">{t('API-Schlüssel für öffentliches Monitoring','API key for public monitoring')}
           <input name="apiKey" type="password" autoComplete="new-password" placeholder={settings.hasApiKey ? t('Gespeichert','Saved') : t('Optional','Optional')}/></label>
         {settings.hasApiKey && <label className="choice wide"><input name="clearApiKey" type="checkbox"/>{t('Gespeicherten API-Schlüssel entfernen','Remove the saved API key')}</label>}
         <label className="choice wide"><input name="monetary" type="checkbox" defaultChecked={settings.monetary}/>{t('Monetarisierungs-Statistiken anfragen','Request monetization statistics')}</label>
@@ -419,6 +422,7 @@ export function SettingsPage({state,t,operate,lang,setLang,dark,setDark}:{state:
       {!local && <p className="hint">{t('Öffne die App lokal auf deinem PC, um eine Integration einzurichten.','Open the app locally on your PC to configure an integration.')}</p>}
       <div className="provider-grid">{state.supported.map(item => <div className="provider" key={item}><PlatformIcon platform={item}/>
         <div><h3>{item}</h3><span className="muted">{state.connectors[item] ? t('Eingerichtet','Configured')
+          : item === 'YouTube' && state.youtubeMonitoring ? t('Monitoring eingerichtet','Monitoring configured')
           : t('Einrichtung erforderlich','Setup required')}</span></div>
         <button className="icon-btn" type="button" title={t('Konfigurieren','Configure')} aria-label={t('Konfigurieren','Configure')}
           disabled={!local} onClick={() => setProvider(item)}><Settings2 size={18}/></button>

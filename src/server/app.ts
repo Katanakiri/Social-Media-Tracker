@@ -9,6 +9,8 @@ import { z } from 'zod';
 import { openStore, addObservations, seedDemo, transaction } from './store.ts';
 import { analyze, accountList, availablePeriod, selectedAccounts } from './analysis.ts';
 import { HistoryBackfill } from './history.ts';
+import { expirePublicData, removePublicReportsForAccount } from './public-monitoring.ts';
+import { channelIdPattern } from './youtube-public.ts';
 import { SecretStore } from './secrets.ts';
 import { Connectors, ProviderError, supportedProviders } from './connectors.ts';
 import { archiveReport, archiveSeparateReports, groupCustomers, makePdf } from './reports.ts';
@@ -23,7 +25,7 @@ const payload = <T>(schema: z.ZodType<T>, value: unknown): T => schema.parse(val
 const publicRoot = resolve('dist/web');
 const identifier = z.object({ id });
 const credentials = z.object({clientId:name.optional(),clientSecret:z.string().min(1).max(500).optional(),
-  apiKey:z.string().max(500).optional(),redirect:httpUrl.nullable().optional(),
+  apiKey:z.string().trim().max(500).optional(),redirect:httpUrl.nullable().optional(),
   graphVersion:z.string().regex(/^v\d{2}\.\d$/).nullable().optional(),monetary:z.boolean().optional(),demographics:z.boolean().optional()});
 const timeZone = z.string().max(80).regex(/^[A-Za-z][A-Za-z0-9/_+.-]*$/).refine(value => {
   try { new Intl.DateTimeFormat('en',{timeZone:value}); return true; }
@@ -50,6 +52,7 @@ export async function makeApp(options: Options = {}) {
   const connectors = new Connectors(db,secrets,port);
   const history = new HistoryBackfill(db,connectors);
   const automation = new Automation(db,secrets,connectors,data,history);
+  expirePublicData(db);
   if (options.demo && (!db.prepare('SELECT 1 FROM customers LIMIT 1').get() || db.prepare('SELECT 1 FROM customers WHERE demo=1 LIMIT 1').get())) seedDemo(db);
 
   app.addHook('onRequest', async (request,reply) => {
@@ -67,7 +70,10 @@ export async function makeApp(options: Options = {}) {
       } catch { /* Invalid origins are rejected below. */ }
       if (!valid) return reply.code(403).send({error:'Invalid origin'});
     }
-    if (request.url.startsWith('/api')) reply.header('Cache-Control','no-store');
+    if (request.url.startsWith('/api')) {
+      reply.header('Cache-Control','no-store');
+      expirePublicData(db);
+    }
     reply.header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer')
       .header('Content-Security-Policy',"frame-ancestors 'self'; base-uri 'self'; object-src 'none'");
   });
@@ -122,10 +128,12 @@ export async function makeApp(options: Options = {}) {
     const accounts = accountList(db).map(account => {
       const customer = customers.find(customer => customer.id === account.customerId);
       const rule = customer && inheritedRule(rules,customer,'sync');
-      return {...account,nextSync:rule?.enabled && !automation.paused && account.connectionStatus && account.connectionStatus !== 'reauthorize' ? rule.next : null};
+      const active = account.monitoring ? connectors.publicConfigured() : account.connectionStatus && account.connectionStatus !== 'reauthorize';
+      return {...account,nextSync:rule?.enabled && !automation.paused && active ? rule.next : null};
     });
     return {customers, accounts, supported:supportedProviders, connectors:Object.fromEntries(supportedProviders.map(provider =>
-      [provider,connectors.configured(provider)])), callbackBase:'http://127.0.0.1:'+port, schedulerPaused:automation.paused, smtp:!!secrets.get('smtp')};
+      [provider,connectors.configured(provider)])), youtubeMonitoring:connectors.publicConfigured(),
+      callbackBase:'http://127.0.0.1:'+port, schedulerPaused:automation.paused, smtp:!!secrets.get('smtp')};
   });
   const customerBody = z.object({name,group:z.string().trim().max(80).default(''),color:color.default('#7657e8'),logo:logo.nullable().default(null),
     email:z.union([z.email().max(254),z.literal('')]).optional()});
@@ -150,7 +158,10 @@ export async function makeApp(options: Options = {}) {
       throw new ProviderError(409,'Wait until the customer’s current task finishes');
     }
     transaction(db,() => {
-      for (const account of accounts) secrets.remove('account:'+account.id);
+      for (const account of accounts) {
+        if (account.monitoring) removePublicReportsForAccount(db,account.id);
+        secrets.remove('account:'+account.id);
+      }
       db.prepare(`DELETE FROM deliveries WHERE status='queued'
         AND reportId IN (SELECT reportId FROM jobs WHERE customerId=?)`).run(customer.id);
       db.prepare(`UPDATE reports SET delivery='archived' WHERE workspace='local' AND delivery IN ('queued','review')
@@ -174,9 +185,10 @@ export async function makeApp(options: Options = {}) {
   });
   app.delete('/api/accounts/:id',async request => {
     const accountId = payload(identifier,request.params).id;
-    requireAccount(accountId);
+    const account = requireAccount(accountId);
     if (connectors.isSyncing(accountId)) throw new ProviderError(409,'Wait until the current sync finishes');
     transaction(db,() => {
+      if (account.monitoring) removePublicReportsForAccount(db,accountId);
       secrets.remove('account:' + accountId);
       db.prepare('DELETE FROM accounts WHERE id=?').run(accountId);
     });
@@ -210,7 +222,8 @@ export async function makeApp(options: Options = {}) {
       AND (?='' OR p.published>=?) AND (?='' OR substr(p.published,1,10)<=?) AND instr(lower(p.title),lower(?))>0`;
     const params = [filters.start,filters.end].flatMap(value => [value ?? '',value ?? '']);
     const args = [JSON.stringify(accounts.map(account => account.id)),...params,filters.search];
-    const items = db.prepare(`SELECT p.*,a.platform,a.handle,c.name AS customer ${sql}
+    const items = db.prepare(`SELECT p.*,a.platform,CASE WHEN a.monitoring=1 THEN COALESCE(a.connectionLabel,a.handle) ELSE a.handle END AS handle,
+      a.monitoring,c.name AS customer ${sql}
       ORDER BY p.${filters.sort} DESC NULLS LAST,p.id LIMIT 30 OFFSET ?`).all(...args,(filters.page-1)*30);
     return {items,count:Number(db.prepare('SELECT COUNT(*) AS count ' + sql).get(...args)?.count)};
   });
@@ -230,7 +243,7 @@ export async function makeApp(options: Options = {}) {
     const value = payload(z.object({accountId:id,title:name,kind:z.enum(['Post','Video','Reel','Short','Story']),published:z.iso.date(),
       url:z.union([httpUrl,z.literal('')]).default(''),views:z.number().nonnegative().nullable(),likes:z.number().nonnegative().nullable(),
       comments:z.number().nonnegative().nullable(),shares:z.number().nonnegative().nullable()}),request.body);
-    requireAccount(value.accountId);
+    if (requireAccount(value.accountId).monitoring) throw new ProviderError(400,'Use a connected or import account for manual content');
     const postId = randomUUID();
     transaction(db,() => {
       db.prepare('INSERT INTO contents VALUES (?,?,?,?,?,?,?,?,?,?)').run(postId,value.accountId,value.title,value.kind,value.published,
@@ -241,7 +254,7 @@ export async function makeApp(options: Options = {}) {
   });
   app.post('/api/observations',async request => {
     const value = payload(row,request.body);
-    requireAccount(value.accountId);
+    if (requireAccount(value.accountId).monitoring) throw new ProviderError(400,'Use a connected or import account for manual observations');
     addObservations(db,[{...value,source:'manual'}]);
     return {ok:true};
   });
@@ -252,7 +265,7 @@ export async function makeApp(options: Options = {}) {
   });
   app.post('/api/import',async request => {
     const value = payload(importFile.extend({accountId:id,mapping:importMapping.optional(),commit:z.boolean().default(false)}),request.body);
-    requireAccount(value.accountId);
+    if (requireAccount(value.accountId).monitoring) throw new ProviderError(400,'Use a connected or import account for imports');
     let result: Awaited<ReturnType<typeof readImport>>;
     try {
       result = await readImport(Buffer.from(value.data,'base64'),value.format,value.accountId,value.mapping);
@@ -283,6 +296,15 @@ export async function makeApp(options: Options = {}) {
     const {provider} = payload(z.object({provider:providerName}),request.params);
     connectors.configure(provider,payload(credentials,request.body));
     return {ok:true};
+  });
+  app.post('/api/monitoring/youtube/search',async request => {
+    const {query} = payload(z.object({query:z.string().trim().min(1).max(500)}),request.body);
+    return {channels:await connectors.searchPublicYouTube(query)};
+  });
+  app.post('/api/monitoring/youtube',async request => {
+    const {customerId,channelId} = payload(z.object({customerId:id,channelId:z.string().regex(channelIdPattern)}),request.body);
+    if (requireCustomer(customerId).demo) throw new ProviderError(400,'Create a real customer profile to monitor a channel');
+    return {id:await connectors.addPublicYouTube(customerId,channelId)};
   });
   app.post('/api/connections/start',async request => {
     const {customerId,provider} = payload(z.object({customerId:id,provider:providerName}),request.body);
@@ -325,6 +347,7 @@ export async function makeApp(options: Options = {}) {
   });
   app.post('/api/accounts/:id/disconnect',async request => {
     const account = requireAccount(payload(identifier,request.params).id);
+    if (account.monitoring) throw new ProviderError(400,'Remove the monitoring account to stop monitoring');
     connectors.disconnect(account.id);
     return {ok:true};
   });
@@ -333,7 +356,8 @@ export async function makeApp(options: Options = {}) {
     return db.prepare('SELECT time,status,message FROM sync_logs WHERE accountId=? ORDER BY time DESC LIMIT 50').all(account.id);
   });
 
-  app.get('/api/reports',async () => db.prepare("SELECT id,title,start,end,created,delivery,customerIds FROM reports WHERE workspace='local' ORDER BY created DESC LIMIT 100")
+  app.get('/api/reports',async () => db.prepare(`SELECT id,title,start,end,created,delivery,customerIds,p.expiresAt AS publicExpiresAt
+    FROM reports LEFT JOIN youtube_public_reports p ON p.reportId=reports.id WHERE workspace='local' ORDER BY created DESC LIMIT 100`)
     .all().map(row => ({...row,customerIds:JSON.parse(String(row.customerIds)) as string[]})));
   app.post('/api/reports/preview',async (request,reply) => {
     const options = validReport(request.body);
@@ -355,6 +379,9 @@ export async function makeApp(options: Options = {}) {
     const reportId = payload(identifier,request.params).id;
     const {customerId,email} = payload(z.object({customerId:id,email:z.email().max(254)}),request.body);
     const report = requireReport(reportId);
+    if (db.prepare('SELECT 1 FROM youtube_public_reports WHERE reportId=?').get(reportId)) {
+      throw new ProviderError(400,'Download public monitoring reports from the archive');
+    }
     const customer = requireCustomer(customerId);
     const scoped = (JSON.parse(String(report.customerIds)) as string[]).includes(customerId);
     if (!scoped || customer.email !== email) throw new ProviderError(409,'The confirmed address or customer does not match this report');
@@ -461,6 +488,7 @@ export async function makeApp(options: Options = {}) {
   }
   let pending: Promise<void> | undefined;
   const run = () => {
+    expirePublicData(db);
     pending ??= automation.tick().catch(() => console.error('Automation tick failed')).finally(() => { pending = undefined; });
   };
   const timer = options.timer ? setInterval(run,30000) : undefined;

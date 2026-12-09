@@ -2,7 +2,18 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { databaseVersion } from './store.ts';
+import { databaseVersion, transaction } from './store.ts';
+import { stripPublicDataFromBackup } from './public-monitoring.ts';
+
+function stripMonitoringFromRecoveryCopy(path:string) {
+  const copy = new DatabaseSync(path);
+  try {
+    if (Number(copy.prepare('PRAGMA user_version').get()?.user_version) < 6) return;
+    copy.exec('PRAGMA secure_delete=ON');
+    transaction(copy,() => stripPublicDataFromBackup(copy));
+    copy.exec('VACUUM; PRAGMA journal_mode=DELETE');
+  } finally { copy.close(); }
+}
 
 export async function saveBackup(db: DatabaseSync, path: string) {
   await mkdir(dirname(path), {recursive:true, mode:0o700});
@@ -11,7 +22,9 @@ export async function saveBackup(db: DatabaseSync, path: string) {
     await backup(db, staging);
     const copy = new DatabaseSync(staging);
     try {
-      copy.exec(`PRAGMA secure_delete=ON; DELETE FROM secrets;
+      copy.exec('PRAGMA secure_delete=ON');
+      if (Number(copy.prepare('PRAGMA user_version').get()?.user_version) >= 6) transaction(copy,() => stripPublicDataFromBackup(copy));
+      copy.exec(`DELETE FROM secrets;
         UPDATE accounts SET connectionStatus=NULL,connectionError=NULL,quota=NULL;
         UPDATE reports SET delivery='archived' WHERE delivery IN ('queued','review');
         DELETE FROM deliveries WHERE status='queued';
@@ -40,7 +53,9 @@ export async function restoreBackup(input: string, dataDirectory: string) {
     const stage = target + '.' + randomUUID() + '.restore';
     const current = new DatabaseSync(target);
     try {
-      await backup(current, target + '.before-' + Date.now());
+      const before = target + '.before-' + Date.now();
+      await backup(current,before);
+      stripMonitoringFromRecoveryCopy(before);
       current.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE');
     } finally { current.close(); }
     try { await backup(source,stage); await chmod(stage,0o600); await rename(stage,target); }

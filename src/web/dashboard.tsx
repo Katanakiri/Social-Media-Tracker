@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Activity, ArrowDownToLine, ArrowRight, BarChart3, CalendarDays, ChevronDown, Eye, Heart, MessageSquare, MousePointer2, Settings2, Share2, UserPlus, Users, ChartNoAxesCombined, CircleHelp } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, Pie, PieChart, Cell, ReferenceLine } from 'recharts';
-import { dailyBaseline, dashboardRange, dayOffset, defaults, isPartialValue, metricLabel, metrics, platforms, sourceLabel, today, type Analysis, type Chart, type CompareMode, type Customer, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
+import { dailyBaseline, dashboardRange, dayOffset, defaults, isPartialValue, metricLabel, metrics, platforms, sourceLabel, today, type Account, type Analysis, type Chart, type CompareMode, type Customer, type Language, type Metric, type Platform, type PublicSnapshot, type Query } from '../shared/model.ts';
 import { calendarPreset, comparisonMode, metricTrend } from '../shared/periods.ts';
 import { amount, Change, colors, Coverage, Dialog, format, PlatformIcon, shortDate, useResource, type Translate } from './ui.tsx';
 import { CalendarMonths, ComparisonFields, ComparisonOptions, EntirePeriodOption, PeriodFields, comparisonFields, comparisonScope, entirePeriod } from './periods.tsx';
@@ -10,7 +10,7 @@ const kpiIcons = {views:Eye,clicks:MousePointer2,subscribersGained:UserPlus,like
   reach:Users,watchMinutes:Activity,retention:Activity,revenue:ChartNoAxesCombined,engagement:Heart};
 
 export function FilterBar({query,setQuery,customers,accounts,lang,t}:{query:Query;setQuery:(query:Query)=>void;customers:Customer[];
-    accounts:Array<{id:string;customerId:string;handle:string;platform:Platform}>;lang:Language;t:Translate}) {
+    accounts:Array<Pick<Account,'id'|'customerId'|'handle'|'platform'|'connectionLabel'|'monitoring'>>;lang:Language;t:Translate}) {
   const [open,setOpen] = useState<'dates'|'compare'>();
   const [loading,setLoading] = useState(false);
   const [error,setError] = useState('');
@@ -42,7 +42,8 @@ export function FilterBar({query,setQuery,customers,accounts,lang,t}:{query:Quer
       <option value="">{t('Alle Plattformen','All platforms')}</option>{platforms.map(platform => <option key={platform}>{platform}</option>)}</select><ChevronDown size={13}/></label>
     <label className="select-shell account-filter"><select aria-label={t('Account','Account')} disabled={loading} value={query.accountId ?? ''} onChange={event => setQuery({...query,accountId:event.target.value || undefined})}>
       <option value="">{t('Alle Accounts','All accounts')}</option>{accounts.filter(account => (!query.customerId || account.customerId === query.customerId) && (!query.platform || account.platform === query.platform))
-        .map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select><ChevronDown size={13}/></label>
+        .map(account => <option value={account.id} key={account.id}>{account.platform} · {account.monitoring ? account.connectionLabel || account.handle : account.handle}
+          {!!account.monitoring && ' · '+t('Öffentlich','Public')}</option>)}</select><ChevronDown size={13}/></label>
     <div className="filter-spacer"/>
     <label className="select-shell date-select"><CalendarDays size={15}/><select aria-label={t('Zeitraum','Date range')} disabled={loading} value="" onChange={event => void preset(event.target.value)}>
       <option value="" disabled>{dates.format(new Date(query.start))} – {dates.format(new Date(query.end))}</option>
@@ -78,13 +79,37 @@ export function FilterBar({query,setQuery,customers,accounts,lang,t}:{query:Quer
           {platforms.map(platform => <option key={platform}>{platform}</option>)}</select></label>
         <label className="wide">{t('Vergleichsaccount','Comparison account')}<select name="compareAccountId" defaultValue={query.compareAccountId ?? ''}>
           <option value="">{t('Keine zusätzliche Auswahl','No additional selection')}</option>
-          {accounts.map(account => <option value={account.id} key={account.id}>{account.platform} · {account.handle}</option>)}</select></label>
+          {accounts.map(account => <option value={account.id} key={account.id}>{account.platform} · {account.monitoring ? account.connectionLabel || account.handle : account.handle}</option>)}</select></label>
         <button className="button primary wide">{t('Anwenden','Apply')}</button>
       </form>
     </Dialog>}
   </div>{error && <p className="error-text" role="alert">{error}</p>}</>;
 }
 function GlobeIcon() { return <Activity size={15}/>; }
+
+function PublicMonitoring({data,lang,t,search}:{data:Analysis;lang:Language;t:Translate;search:string}) {
+  const rows = data.publicMonitoring.filter(row => [row.label,row.customer,row.channelId].join(' ').toLowerCase().includes(search.toLowerCase()));
+  const dates = new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : 'en-US',{dateStyle:'medium',timeStyle:'short',timeZone:'UTC'});
+  const snapshot = (value:PublicSnapshot|null) => value ? <>
+    <small>{dates.format(value.capturedAt)} UTC</small>
+    <b>{t('Aufrufe','Views')} · {format(value.views,lang)}</b>
+    <small>{t('Abonnenten','Subscribers')} · {format(value.subscribers,lang)}</small>
+    <small>{t('Öffentliche Videos','Public videos')} · {format(value.videos,lang)}</small>
+  </> : '—';
+  return <section className="panel accounts-overview">
+    <div className="panel-title"><div><h2>{t('Öffentliches YouTube-Monitoring','Public YouTube monitoring')}</h2>
+      <p>{t('Kumulierte Kanalstände aus der YouTube Data API. Abonnentenzahlen können gerundet sein.',
+        'Cumulative channel snapshots from the YouTube Data API. Subscriber counts may be rounded.')}</p></div></div>
+    <div className="table-scroll"><table><thead><tr><th>{t('YouTube-Kanal','YouTube channel')}</th>
+      <th>{t('Ausgewählter Zeitraum','Selected period')}<small>{data.query.start} – {data.query.end}</small></th>
+      <th>{t('Vergleichszeitraum','Comparison period')}<small>{data.query.compareStart} – {data.query.compareEnd}</small></th></tr></thead>
+      <tbody>{rows.map(row => <tr key={row.accountId}><td><div className="inline"><PlatformIcon platform="YouTube"/><div>
+        <a href={'https://www.youtube.com/channel/'+row.channelId} target="_blank" rel="noreferrer"><b>{row.label}</b></a>
+        <small>{row.customer}</small></div></div></td><td>{snapshot(row.current)}</td><td>{snapshot(row.previous)}</td></tr>)}
+      {!rows.length && <tr><td colSpan={3} className="table-empty">{t('Keine passenden Kanäle','No matching channels')}</td></tr>}</tbody>
+    </table></div>
+  </section>;
+}
 
 export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Language;t:Translate;onNav:(page:string)=>void;search:string}) {
   const [selected,setSelected] = useState<Metric[]>(() => {
@@ -115,6 +140,8 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
   const baseline = data ? dailyBaseline(data.summary[active]) : null;
   const dailyMetrics = [...new Set<Metric>(['views','clicks','likes','subscribersGained','impressions',...selected])]
     .filter(metric => metrics[metric][2] === 'flow');
+  const publicMonitoring = data?.publicMonitoring.length ? <PublicMonitoring data={data} lang={lang} t={t} search={search}/> : null;
+  if (publicMonitoring && !data?.accounts.length) return publicMonitoring;
   return <>
     <div className="section-title"><h2>{t('Kennzahlen im Überblick','Key metrics')}</h2><button className="text-btn" onClick={() => setEdit(true)}><Settings2 size={16}/>{t('Anpassen','Customize')}</button></div>
     {(data?.query.compareAccountId || data?.query.compareCustomerId || data?.query.comparePlatform) && <p className="comparison-note muted">
@@ -128,6 +155,7 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
         <Coverage stat={stat} t={t}/>
       </button>;
     })}</div>
+    {publicMonitoring}
     <div className="chart-grid">
       <section className="panel chart-panel">
         <div className="panel-title"><div><h2>{t('Performance-Verlauf','Performance over time')}</h2><p>{yearly

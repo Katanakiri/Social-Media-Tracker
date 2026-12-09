@@ -29,6 +29,17 @@ export interface Account {
   nextSync?: string | null; quota: string | null; connectionLabel?: string | null;
   externalId?: string | null; connectionImage?: string | null;
   createdAt?: string | null;
+  monitoring?: number;
+}
+export interface PublicChannel {
+  id:string; label:string; photo?:string;
+}
+export interface PublicSnapshot {
+  capturedAt:number; views:number|null; subscribers:number|null; videos:number|null;
+}
+export interface PublicMonitoringRow {
+  accountId:string; channelId:string; label:string; customer:string; lastSync:string|null;
+  current:PublicSnapshot|null; previous:PublicSnapshot|null;
 }
 export interface Observation {
   accountId: string; day: string; metric: Exclude<Metric, 'engagement'>; value: number | null;
@@ -77,6 +88,7 @@ export interface Analysis {
   byPlatform: Array<{ name: Platform; value: number | null; complete: boolean }>;
   months: MonthSummary[];
   yearRanges?: MonthSummary[];
+  publicMonitoring:PublicMonitoringRow[];
 }
 export const catchupModes = ['archive', 'latest', 'all', 'review', 'skip'] as const;
 export type Catchup = typeof catchupModes[number];
@@ -86,7 +98,8 @@ export interface ReportOptions extends Query {
   color: string; language: Language; layout: 'standard' | 'compact';
 }
 export interface ReportTemplate extends ReportOptions { id: string }
-export interface Report { id: string; title: string; start: string; end: string; created: string; delivery: string; customerIds?: string[] }
+export interface Report { id: string; title: string; start: string; end: string; created: string; delivery: string; customerIds?: string[];
+  publicExpiresAt?:number|null }
 export const incompleteTotal = (coverage:Summary['coverage']) => coverage.observed < coverage.expected && !coverage.totalVerified;
 export const isPartialValue = (value:number|null|undefined, coverage:Summary['coverage']|undefined) =>
   value != null && !!coverage && incompleteTotal(coverage);

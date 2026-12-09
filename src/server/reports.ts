@@ -3,9 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 import { accountList, analyze } from './analysis.ts';
-import { dailyBaseline, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
+import { dailyBaseline, metricLabel, metrics, sourceLabel, type Analysis, type Chart, type Customer, type Metric, type PublicMonitoringRow,
+  type PublicSnapshot, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
 import { metricTrend } from '../shared/periods.ts';
 import { transaction } from './store.ts';
+import { storePublicReport } from './public-monitoring.ts';
 
 const ink = '#18243b';
 const muted = '#4c5d76';
@@ -176,8 +178,39 @@ function gapText({expected,missing,pending,restricted,unavailable,beforeCreation
   return details.join('  ·  ');
 }
 
-export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise<Buffer> {
-  const analysis = analyze(db,options);
+function drawPublicMonitoring(doc:Doc,rows:PublicMonitoringRow[],t:Translate,number:Intl.NumberFormat,x:number,y:number,width:number) {
+  text(doc,t('Öffentliches YouTube-Monitoring','Public YouTube monitoring'),x,y,width,{size:17,bold:true,height:23});
+  text(doc,t('YouTube Data API · kumulierte Kanalstände · Abonnentenzahl ggf. gerundet.',
+    'YouTube Data API · cumulative channel snapshots · subscriber counts may be rounded.'),x,y+26,width,{size:8,color:muted});
+  const columns = [x+9,x+178,x+345];
+  [t('YouTube-Kanal','YouTube channel'),t('Zeitraum','Selected period'),t('Vergleich','Comparison')].forEach((label,index) =>
+    text(doc,label,columns[index],y+46,157,{size:9,bold:true}));
+  rows.forEach((row,index) => {
+    const top = y+62+index*66;
+    if (index%2 === 0) doc.rect(x,top,width,65).fill(pale);
+    text(doc,row.label,columns[0],top+7,159,{size:10,bold:true});
+    doc.link(columns[0],top+7,159,12,'https://www.youtube.com/channel/'+row.channelId);
+    text(doc,row.customer,columns[0],top+23,159,{size:8,color:muted});
+    const sample = (value:PublicSnapshot|null,left:number) => {
+      if (!value) {
+        text(doc,'—',left,top+7,160,{size:10,color:muted});
+        return;
+      }
+      text(doc,new Date(value.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',left,top+7,160,{size:8,color:muted});
+      const count = (value:number|null) => value === null ? '—' : number.format(value);
+      text(doc,t('Aufrufe','Views')+' · '+count(value.views),left,top+20,160,{size:9,bold:true});
+      text(doc,t('Abonnenten','Subscribers')+' · '+count(value.subscribers),left,top+34,160,{size:8});
+      text(doc,t('Öffentliche Videos','Public videos')+' · '+count(value.videos),left,top+47,160,{size:8});
+    };
+    sample(row.current,columns[1]);
+    sample(row.previous,columns[2]);
+  });
+  text(doc,t('Öffentliche YouTube-Daten sind zeitlich begrenzt. Aktualisiere oder lösche exportierte Kopien binnen 30 Tagen ab Abruf.',
+    'Public YouTube data is time-limited. Refresh or delete exported copies within 30 days of collection.'),
+    x,y+69+rows.length*66,width,{size:8,color:muted,height:25});
+}
+
+export async function makePdf(db: DatabaseSync, options: ReportOptions, analysis = analyze(db,options)): Promise<Buffer> {
   const t:Translate = (de,en) => options.language === 'de' ? de : en;
   const locale = options.language === 'de' ? 'de-DE' : 'en-US';
   const formats = {number:new Intl.NumberFormat(locale,{maximumFractionDigits:2}),
@@ -217,8 +250,11 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
   text(doc,t('VERGLEICHSZEITRAUM','COMPARISON PERIOD'),compareX,118,sectionWidth,{size:8,color:'#aebdd6',bold:true});
   text(doc,compareName,compareX,131,sectionWidth,{size:10,color:'#ffffff',bold:true});
   text(doc,analysis.query.compareStart+'  –  '+analysis.query.compareEnd,compareX,148,sectionWidth,{size:10,color:'#dbe3f1'});
-  text(doc,t('Kennzahlen auf einen Blick','Key metrics at a glance'),x,headerHeight+21,width,{size:17,bold:true,height:23});
-  const cards = options.metrics.slice(0,compact ? 4 : 6);
+  const showAnalytics = !!analysis.accounts.length || !analysis.publicMonitoring.length;
+  const coverPublic = showAnalytics ? 0 : 7;
+  if (coverPublic) drawPublicMonitoring(doc,analysis.publicMonitoring.slice(0,coverPublic),t,number,x,headerHeight+19,width);
+  if (showAnalytics) text(doc,t('Kennzahlen auf einen Blick','Key metrics at a glance'),x,headerHeight+21,width,{size:17,bold:true,height:23});
+  const cards = showAnalytics ? options.metrics.slice(0,compact ? 4 : 6) : [];
   const spacing = 12, cardWidth = (width-spacing)/2, cardHeight = compact ? 73 : 83;
   const cardsY = headerHeight+54;
   cards.forEach((metric,index) => {
@@ -243,7 +279,7 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       left+12,top+68,cardWidth-24,{size:8,color:muted});
   });
   const chartY = cardsY + Math.ceil(cards.length/2)*(cardHeight+spacing)+12;
-  const [firstChart,...moreCharts] = selectedCharts(analysis,options);
+  const [firstChart,...moreCharts] = showAnalytics ? selectedCharts(analysis,options) : [];
   if (firstChart) {
     chart(doc,analysis,options,firstChart,t,formats,x,chartY,width);
     text(doc,t('Lücken bleiben im Diagramm leer. Plattformen können Metriken unterschiedlich zählen.',
@@ -258,7 +294,7 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
     moreCharts.slice(start,start+3).forEach((item,index) => chart(doc,analysis,options,item,t,formats,x,42+index*236,width));
     reportFooter(doc,page++,generated,t);
   }
-  const entries = options.metrics;
+  const entries = showAnalytics ? options.metrics : [];
   const perPage = compact ? 10 : 9;
   for (let start=0; start<entries.length; start+=perPage) {
     doc.addPage();
@@ -302,9 +338,10 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
     });
     reportFooter(doc,page++,generated,t);
   }
-  if (options.customerGroup) {
+  if (showAnalytics && options.customerGroup) {
     for (const customer of groupCustomers(db,options.customerGroup)) {
       const individual = analyze(db,{...options,customerGroup:undefined,customerId:customer.id});
+      if (!individual.accounts.length && individual.publicMonitoring.length) continue;
       doc.addPage();
       doc.rect(0,0,doc.page.width,6).fill(options.color);
       text(doc,t('Kundenauswertung','Customer breakdown')+'  /  '+customer.name,x,40,width,
@@ -323,6 +360,12 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions): Promise
       });
       reportFooter(doc,page++,generated,t);
     }
+  }
+  for (let start=coverPublic; start<analysis.publicMonitoring.length; start+=10) {
+    doc.addPage();
+    doc.rect(0,0,doc.page.width,6).fill(options.color);
+    drawPublicMonitoring(doc,analysis.publicMonitoring.slice(start,start+10),t,number,x,40,width);
+    reportFooter(doc,page++,generated,t);
   }
   doc.end();
   return buffer;
@@ -345,26 +388,36 @@ function insertReport(db:DatabaseSync, options:ReportOptions, pdf:Buffer, delive
     delivery,pdf,JSON.stringify(customerIds));
 }
 
-export async function archiveReport(db: DatabaseSync, options: ReportOptions, delivery = 'archived', reportId: string = randomUUID()) {
+export async function archiveReport(db: DatabaseSync, options: ReportOptions, delivery = 'archived', reportId: string = randomUUID(), includePublic = true) {
   const existing = db.prepare("SELECT id FROM reports WHERE workspace='local' AND id=?").get(reportId);
   if (!existing) {
     const customerIds = recipientsInScope(db,options);
-    const pdf = await makePdf(db,options);
-    insertReport(db,options,pdf,delivery,reportId,customerIds);
+    const analysis = analyze(db,options);
+    if (!includePublic) analysis.publicMonitoring = [];
+    const pdf = await makePdf(db,options,analysis);
+    transaction(db,() => {
+      insertReport(db,options,pdf,analysis.publicMonitoring.length ? 'archived' : delivery,reportId,customerIds);
+      storePublicReport(db,reportId,analysis.publicMonitoring);
+    });
   }
   return reportId;
 }
 
 export async function archiveSeparateReports(db:DatabaseSync, options:ReportOptions, customers:Array<{id:string;name:string}>) {
-  const files: Array<{id:string;options:ReportOptions;pdf:Buffer;customerId:string}> = [];
+  const files: Array<{id:string;options:ReportOptions;pdf:Buffer;customerId:string;publicMonitoring:PublicMonitoringRow[]}> = [];
   for (const customer of customers) {
     const suffix = ' – '+customer.name;
     const individual = {...options,customerGroup:undefined,customerId:customer.id,
       title:options.title.slice(0,Math.max(1,120-suffix.length))+suffix.slice(0,119)};
-    files.push({id:randomUUID(),options:individual,pdf:await makePdf(db,individual),customerId:customer.id});
+    const analysis = analyze(db,individual);
+    files.push({id:randomUUID(),options:individual,pdf:await makePdf(db,individual,analysis),customerId:customer.id,
+      publicMonitoring:analysis.publicMonitoring});
   }
   transaction(db,() => {
-    for (const file of files) insertReport(db,file.options,file.pdf,'archived',file.id,[file.customerId]);
+    for (const file of files) {
+      insertReport(db,file.options,file.pdf,'archived',file.id,[file.customerId]);
+      storePublicReport(db,file.id,file.publicMonitoring);
+    }
   });
   return files.map(file => file.id);
 }

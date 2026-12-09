@@ -1,24 +1,25 @@
 import { useEffect, useId, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Cable, ChevronRight, CircleCheck, ExternalLink, Plus, RefreshCw, Settings2, Trash2, Users, X } from 'lucide-react';
-import { dayOffset, metricLabel, metrics, observationFields, platforms, statuses, today, type Account, type Analysis, type Content, type Customer, type HistoryProgress, type ImportMapping, type Language, type Metric, type Platform, type Query } from '../shared/model.ts';
+import { dayOffset, metricLabel, metrics, observationFields, platforms, statuses, today, type Account, type Analysis, type Content, type Customer, type HistoryProgress, type ImportMapping, type Language, type Metric, type Platform, type PublicChannel, type Query } from '../shared/model.ts';
 import { amount, api, Coverage, Dialog, field, fileData, form, format, isSafeUrl, optionalNumber, PlatformIcon, useResource, type Translate } from './ui.tsx';
 import { entirePeriod, PeriodFields } from './periods.tsx';
 import { HistoryState } from './history.tsx';
 
 export interface State {
   customers:Customer[]; accounts:Array<Account & {customer:string}>; supported:Platform[];
-  connectors:Partial<Record<Platform,boolean>>; schedulerPaused:boolean; smtp:boolean; callbackBase?:string;
+  connectors:Partial<Record<Platform,boolean>>; schedulerPaused:boolean; smtp:boolean; callbackBase?:string; youtubeMonitoring?:boolean;
 }
 export type Operate = (run:()=>Promise<unknown>, success?:string) => Promise<boolean>;
 interface Props { state:State; lang:Language; t:Translate; operate:Operate; version:number; query:Query; search:string }
 
 function AccountOptions({state}:{state:State}) {
-  return <>{state.accounts.filter(account => !account.demo).map(account => <option value={account.id} key={account.id}>
+  return <>{state.accounts.filter(account => !account.demo && !account.monitoring).map(account => <option value={account.id} key={account.id}>
     {account.customer} · {account.platform} · {account.handle}</option>)}</>;
 }
 
 function connectionStatusLabel(account:Account,t:Translate) {
   if (account.demo) return 'Demo';
+  if (account.monitoring) return t('Öffentliches Monitoring','Public monitoring');
   if (account.connectionStatus === 'connected') return t('Verbunden','Connected');
   if (account.connectionStatus === 'reauthorize') return t('Anmeldung erforderlich','Sign-in required');
   if (account.connectionStatus === 'error') return t('Abruffehler','Sync error');
@@ -95,8 +96,8 @@ export function CustomersPage({state,t,operate,search,onDeleted}:{state:State;t:
     </Dialog>}
     {deleteCustomer && <Dialog title={t('Kunde dauerhaft löschen','Permanently delete customer')} onClose={() => {if (!deleting) setDeleteCustomer(undefined);}}>
       <p><strong>{deleteCustomer.name}</strong></p>
-      <p className="muted">{t('Verknüpfte Accounts, Messwerte, Zugangsdaten und kundenspezifische Zeitpläne werden dauerhaft gelöscht. Bereits erstellte PDFs bleiben im Archiv. Ausstehende automatische Sendungen werden gestoppt.',
-        'Linked accounts, observations, credentials and customer schedules are permanently deleted. Existing PDFs stay in the archive. Pending scheduled deliveries are stopped.')}</p>
+      <p className="muted">{t('Verknüpfte Accounts, Messwerte, Zugangsdaten, Monitoring-PDFs und kundenspezifische Zeitpläne werden dauerhaft gelöscht. Ausstehende automatische Sendungen werden gestoppt.',
+        'Linked accounts, observations, credentials, monitoring PDFs and customer schedules are permanently deleted. Pending scheduled deliveries are stopped.')}</p>
       <div className="inline">
         <button className="button secondary" disabled={deleting} onClick={() => setDeleteCustomer(undefined)}>{t('Abbrechen','Cancel')}</button>
         <button className="button danger" disabled={deleting} onClick={async () => {
@@ -111,7 +112,11 @@ export function CustomersPage({state,t,operate,search,onDeleted}:{state:State;t:
       </div>
     </Dialog>}
     {remove && <Dialog title={t('Account entfernen','Remove account')} onClose={() => setRemove(undefined)}>
-      <p>{remove.platform} · {remove.handle}</p><p className="muted">{t('Messwerte, Inhalte und Zugangsdaten dieses Accounts werden gelöscht. Archivierte Berichte bleiben erhalten.','This deletes the account’s observations, content and credentials. Archived reports are retained.')}</p>
+      <p>{remove.platform} · {remove.connectionLabel || remove.handle}</p><p className="muted">{remove.monitoring
+        ? t('Momentaufnahmen, öffentliche Inhalte und zugehörige Monitoring-PDFs werden gelöscht.',
+          'Snapshots, public content and associated monitoring PDFs will be deleted.')
+        : t('Messwerte, Inhalte und Zugangsdaten dieses Accounts werden gelöscht. Archivierte Berichte bleiben erhalten.',
+          'This deletes the account’s observations, content and credentials. Archived reports are retained.')}</p>
       <button className="button danger" onClick={async () => {
         if (await operate(() => api('/accounts/'+remove.id,'DELETE'),t('Account entfernt','Account removed'))) setRemove(undefined);
       }}>{t('Account dauerhaft entfernen','Permanently remove account')}</button></Dialog>}
@@ -268,12 +273,12 @@ export function ContentPage({state,t,lang,operate,query,search,version,analysis}
   const [sort,setSort] = useState('views');
   const [page,setPage] = useState(1);
   const [add,setAdd] = useState(false);
-  const [detail,setDetail] = useState<(Content & {platform:Platform;customer:string})>();
+  const [detail,setDetail] = useState<(Content & {platform:Platform;customer:string;monitoring?:number})>();
   const url = new URLSearchParams(Object.entries({start:query.start,end:query.end,customerId:query.customerId,accountId:query.accountId,
     customerGroup:query.customerGroup,platform:query.platform,search,sort,page:String(page)}).filter((entry): entry is [string,string] => !!entry[1]));
-  const {data,error} = useResource<{items:Array<Content & {platform:Platform;customer:string}>;count:number}>('/contents?'+url,version);
+  const {data,error} = useResource<{items:Array<Content & {platform:Platform;customer:string;monitoring?:number}>;count:number}>('/contents?'+url,version);
   return <section className="panel section-panel">
-    {analysis && <div className="banner"><div><b>{t('Aufrufe im Zeitraum für die gewählten Accounts','Views in the period for the selected accounts')}</b>
+    {analysis && (analysis.accounts.length > 0 || !analysis.publicMonitoring.length) && <div className="banner"><div><b>{t('Aufrufe im Zeitraum für die gewählten Accounts','Views in the period for the selected accounts')}</b>
       <small>{query.start} – {query.end} · {amount(analysis.summary.views,'views',lang)}</small></div>
       <Coverage stat={analysis.summary.views} t={t}/></div>}
     <div className="panel-title"><div><h2>{t('Inhaltsranking nach Lebenszeitstand','Content ranking by lifetime totals')}</h2>
@@ -287,7 +292,8 @@ export function ContentPage({state,t,lang,operate,query,search,version,analysis}
     <div className="table-scroll"><table><thead><tr><th>{t('Inhalt','Content')}</th><th>{t('Plattform','Platform')}</th><th>{t('Datum','Date')}</th>
       {(['views','likes','comments','shares'] as const).map(key => <th key={key}>{metricLabel(key,lang)} {t('gesamt','total')}</th>)}</tr></thead><tbody>
       {(data?.items ?? []).map(item => <tr key={item.id}><td><button className="text-btn content-title" onClick={() => setDetail(item)}>{item.title}<ChevronRight size={14}/></button><small>{item.kind} · {item.customer}</small></td>
-        <td><div className="inline"><PlatformIcon platform={item.platform}/>{item.platform}</div></td><td>{item.published.slice(0,10)}</td>
+        <td><div className="inline"><PlatformIcon platform={item.platform}/><div>{item.platform}
+          {!!item.monitoring && <small>{t('Öffentliches Monitoring','Public monitoring')}</small>}</div></div></td><td>{item.published.slice(0,10)}</td>
         {(['views','likes','comments','shares'] as const).map(key => <td key={key}>{format(item[key],lang)}</td>)}</tr>)}
       {!data?.items.length && <tr><td className="table-empty" colSpan={7}>{t('Keine Inhalte im ausgewählten Zeitraum','No content in the selected range')}</td></tr>}
     </tbody></table></div>
@@ -297,7 +303,7 @@ export function ContentPage({state,t,lang,operate,query,search,version,analysis}
     {detail && <Dialog title={detail.title} onClose={() => setDetail(undefined)}><p>{detail.platform} · {detail.kind} · {detail.published.slice(0,10)}</p>
       <p><b>{t('Zuletzt erfasster Lebenszeitstand','Last recorded lifetime totals')}</b></p>
       <dl className="detail-grid">{(['views','likes','comments','shares'] as const).map(key => <div key={key}><dt>{metricLabel(key,lang)}</dt><dd>{format(detail[key],lang)}</dd></div>)}</dl>
-      <ContentSamples contentId={detail.id} t={t} lang={lang} version={version}/>
+      {!detail.monitoring && <ContentSamples contentId={detail.id} t={t} lang={lang} version={version}/>}
       {isSafeUrl(detail.url) && <a className="button secondary" href={detail.url} target="_blank" rel="noreferrer"><ExternalLink size={16}/>{t('Auf Plattform ansehen','Open on platform')}</a>}</Dialog>}
     {add && <Dialog title={t('Inhalt erfassen','Record content')} onClose={() => setAdd(false)}><form className="form-grid" onSubmit={async event => {
       const data = form(event);
@@ -352,10 +358,41 @@ function ChooseAuthorizedAccount({id,state,t,operate,close}:{id:string;state:Sta
   </Dialog>;
 }
 
+function PublicYouTubeDialog({customers,t,operate,close}:{customers:Customer[];t:Translate;operate:Operate;close:()=>void}) {
+  const [busy,setBusy] = useState(false);
+  const [results,setResults] = useState<PublicChannel[]>();
+  const [customerId,setCustomerId] = useState(customers.length === 1 ? customers[0].id : '');
+  return <Dialog title={t('Öffentlichen YouTube-Kanal hinzufügen','Add a public YouTube channel')} onClose={() => {if (!busy) close();}}>
+    <form className="form-grid" onSubmit={async event => {
+      const input = form(event);
+      setBusy(true);
+      setResults(undefined);
+      await operate(async () => setResults((await api<{channels:PublicChannel[]}>('/monitoring/youtube/search','POST',{query:field(input,'query')})).channels));
+      setBusy(false);
+    }}>
+      <label className="wide">{t('Kundenprofil','Customer profile')}<select required value={customerId} onChange={event => setCustomerId(event.target.value)}>
+        <option value="">—</option>{customers.map(customer => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></label>
+      <label className="wide">{t('Kanalname, @Handle, Kanal-ID oder YouTube-URL','Channel name, @handle, channel ID or YouTube URL')}
+        <input name="query" maxLength={500} required autoFocus/></label>
+      <button className="button secondary wide" disabled={busy}>{t('Kanal suchen','Find channel')}</button>
+    </form>
+    {results?.length === 0 && <p role="status">{t('Kein öffentlicher Kanal gefunden.','No public channel found.')}</p>}
+    {results && <div className="stack">{results.map(channel => <button key={channel.id} type="button" className="button secondary"
+      disabled={busy || !customerId} onClick={async () => {
+        setBusy(true);
+        const saved = await operate(() => api('/monitoring/youtube','POST',{customerId,channelId:channel.id}),t('Öffentlicher Kanal hinzugefügt','Public channel added'));
+        if (saved) close();
+        else setBusy(false);
+      }}><ProfileIcon platform="YouTube" photo={channel.photo}/><span>{channel.label}<small>{channel.id}</small></span><Plus size={16}/></button>)}</div>}
+  </Dialog>;
+}
+
 export function ConnectionsPage({state,t,operate,query,version}:Props) {
   const customers = state.customers.filter(customer => !customer.demo);
   const [quickCustomer,setQuickCustomer] = useState(() => new URLSearchParams(location.search).get('connectCustomer') ?? '');
   const [openConnect,setOpenConnect] = useState(!!quickCustomer);
+  const [openPublic,setOpenPublic] = useState(false);
+  const [publicSync,setPublicSync] = useState<string>();
   const [pending,setPending] = useState(() => new URLSearchParams(location.search).get('chooseAccount'));
   const [disconnect,setDisconnect] = useState<Account>();
   const [logs,setLogs] = useState<string>();
@@ -397,10 +434,14 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
     <section className="panel section-panel">
       <div className="panel-title"><div><h2>{t('Account-Verbindungen','Account connections')}</h2><p>{t('Verbinde Accounts mit deinen Kundenprofilen und prüfe den letzten Abruf.',
         'Connect accounts to your customer profiles and check the last sync.')}</p></div>
-        <button className="button primary" disabled={!local || !configured.length || !customers.length} onClick={() => setOpenConnect(true)}>
-          <Cable size={17}/>{t('Account verbinden','Connect account')}</button></div>
-      {!!state.supported.length && !configured.length && <p className="hint">{t('Noch keine Plattform für die Anmeldung eingerichtet.',
-        'No platform is configured for sign-in yet.')} <a href="#settings">{t('Plattform-Integrationen in den Einstellungen','Platform integrations in Settings')}</a></p>}
+        <div className="inline">
+          <button className="button secondary" disabled={!local || !state.youtubeMonitoring || !customers.length} onClick={() => setOpenPublic(true)}>
+            <Plus size={16}/>{t('Öffentlichen Kanal hinzufügen','Add public channel')}</button>
+          <button className="button primary" disabled={!local || !configured.length || !customers.length} onClick={() => setOpenConnect(true)}>
+            <Cable size={17}/>{t('Account verbinden','Connect account')}</button>
+        </div></div>
+      {!state.youtubeMonitoring && <p className="hint">{t('Für öffentliches YouTube-Monitoring hinterlege einen YouTube-API-Schlüssel.',
+        'Save a YouTube API key for public YouTube monitoring.')} <a href="#settings">{t('Plattform-Integrationen','Platform integrations')}</a></p>}
       <div className="table-scroll"><table><thead><tr><th>Account</th><th>Status</th><th>{t('Letzter Abruf (UTC)','Last sync (UTC)')}</th><th>{t('Nächster Abruf (UTC)','Next sync (UTC)')}</th><th>{t('Aktionen','Actions')}</th></tr></thead><tbody>
         {state.accounts.filter(account => !account.demo).map(account => <tr key={account.id}><td><div className="inline"><ProfileIcon platform={account.platform} photo={account.connectionImage}/>
           <div><b>{account.connectionLabel || account.handle}</b><small>{account.customer} · {account.platform}</small>
@@ -410,17 +451,25 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
           {account.connectionError && <small className="error-text">{account.connectionError}</small>}
           {account.quota && <small title={account.quota}>{t('API-Auslastung verfügbar','API usage available')}</small>}</td>
           <td>{account.lastSync?.slice(0,16).replace('T',' ') ?? '—'}</td><td>{account.nextSync?.slice(0,16).replace('T',' ') ?? '—'}</td><td><div className="inline">
-            {configured.includes(account.platform) && (!account.connectionStatus || account.connectionStatus === 'reauthorize') &&
+            {configured.includes(account.platform) && (account.monitoring || !account.connectionStatus || account.connectionStatus === 'reauthorize') &&
               <button className="button secondary small-btn" disabled={!local || authorizing} onClick={() => void begin('/accounts/'+account.id+'/connect',{})}>
-                {account.connectionStatus ? t('Erneut anmelden','Sign in again') : t('Account verbinden','Connect account')}</button>}
-            {account.connectionStatus && <>{account.connectionStatus !== 'reauthorize' && <button className="button secondary small-btn"
+                {account.connectionStatus === 'reauthorize' ? t('Erneut anmelden','Sign in again') : t('Account verbinden','Connect account')}</button>}
+            {!!account.monitoring && <button className="button secondary small-btn" disabled={!state.youtubeMonitoring || publicSync === account.id}
+              onClick={async () => {
+                setPublicSync(account.id);
+                await operate(() => api('/accounts/'+account.id+'/sync','POST',{}),t('Momentaufnahme gespeichert','Snapshot saved'));
+                setPublicSync(undefined);
+              }}><RefreshCw size={15}/>{t('Jetzt abrufen','Sync now')}</button>}
+            {!account.monitoring && account.connectionStatus && <>{account.connectionStatus !== 'reauthorize' && <button className="button secondary small-btn"
               onClick={() => {setSyncNotice('');setSyncAccount(account);}}><RefreshCw size={15}/>{t('Jetzt abrufen','Sync now')}</button>}
-            <button className="text-btn" onClick={() => setLogs(account.id)}>{t('Protokoll','Log')}</button>
-            <button className="icon-btn" title={t('Verbindung trennen','Disconnect')} onClick={() => setDisconnect(account)}><X size={16}/></button></>}</div></td></tr>)}
+            <button className="icon-btn" title={t('Verbindung trennen','Disconnect')} onClick={() => setDisconnect(account)}><X size={16}/></button></>}
+            {(!!account.monitoring || account.connectionStatus) && <button className="text-btn" onClick={() => setLogs(account.id)}>{t('Protokoll','Log')}</button>}
+            </div></td></tr>)}
         {!state.accounts.some(account => !account.demo) && <tr><td colSpan={5} className="table-empty">{t('Verbinde einen Account mit einem Kundenprofil.',
           'Connect an account to a customer profile.')}</td></tr>}
       </tbody></table></div>
     </section>
+    {openPublic && <PublicYouTubeDialog customers={customers} t={t} operate={operate} close={() => setOpenPublic(false)}/>}
     {syncAccount && <Dialog title={t('Daten abrufen','Sync data')} onClose={() => {if (!syncing) setSyncAccount(undefined);}}>
       <p>{syncAccount.connectionLabel || syncAccount.handle} · {syncAccount.platform}</p>
       <HistoryState state={syncProgress} t={t}/>

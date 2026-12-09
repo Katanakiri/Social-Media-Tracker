@@ -93,6 +93,9 @@ export class Automation {
   }
 
   async #deliver(reportId: string, onlyRecipient?:string) {
+    if (this.#db.prepare('SELECT 1 FROM youtube_public_reports WHERE reportId=?').get(reportId)) {
+      throw new Error('Download public monitoring reports from the archive');
+    }
     const report = this.#db.prepare("SELECT title,pdf FROM reports WHERE workspace='local' AND id=?").get(reportId);
     if (!report) throw new Error('Report not found');
     const recipients = this.#db.prepare("SELECT recipient FROM deliveries WHERE reportId=? AND status='queued' AND (? IS NULL OR recipient=?)")
@@ -168,14 +171,26 @@ export class Automation {
                 const end = dayOffset(scheduledDay(due,timeZone),-1);
                 const start = dayOffset(end,1-rule.every);
                 const accounts = accountList(this.#db,{customerId:customer.id})
-                  .filter(account => account.connectionStatus && account.connectionStatus !== 'reauthorize');
+                  .filter(account => account.monitoring ? this.#connectors.publicConfigured()
+                    : account.connectionStatus && account.connectionStatus !== 'reauthorize');
                 if (!accounts.length) throw new Error('No connected accounts');
-                const outcomes = await Promise.allSettled(accounts.map(account => {
+                const outcomes = await Promise.allSettled(accounts.filter(account => !account.monitoring).map(account => {
                   // Recent YouTube reports can arrive after the initial scheduled fetch.
                   const from = account.platform === 'YouTube' && !missed ? dayOffset(start,-youtubeReportingLagDays) : start;
                   return this.#connectors.sync(account.id,account.platform,from,end,{historical:missed});
                 }));
-                const failures = outcomes.filter(outcome => outcome.status === 'rejected').length;
+                let failures = outcomes.filter(outcome => outcome.status === 'rejected').length;
+                const publicAccounts = accounts.filter(account => account.monitoring);
+                if (due === dueDates.at(-1)) {
+                  for (const account of publicAccounts) {
+                    if (missed && account.lastSync?.slice(0,10) === current.slice(0,10)) continue;
+                    try { await this.#connectors.sync(account.id,account.platform); }
+                    catch { failures++; }
+                  }
+                } else if (publicAccounts.length && !outcomes.length) {
+                  this.#db.prepare("UPDATE jobs SET status='skipped', detail='Public snapshots cannot be backfilled' WHERE id=?").run(job.id);
+                  continue;
+                }
                 if (failures) throw new Error(failures + ' account syncs failed or cannot be backfilled');
               }
               if (rule.kind === 'backup') await saveBackup(this.#db,join(this.#data,'backups',scheduledDay(due,timeZone)+'-'+rule.id+'.sqlite'));
@@ -210,7 +225,7 @@ export class Automation {
     const eligible = recipients.length > 0 && this.#hasReportData(options);
     const send = eligible && (!missed || rule.mode === 'all' || rule.mode === 'latest' && job.due === latestMissed);
     const review = eligible && missed && rule.mode === 'review';
-    const id = await archiveReport(this.#db,options,review ? 'review' : send ? 'queued' : 'archived',job.id);
+    const id = await archiveReport(this.#db,options,review ? 'review' : send ? 'queued' : 'archived',job.id,!send && !review);
     this.#db.prepare('UPDATE jobs SET reportId=? WHERE id=?').run(id,job.id);
     for (const recipient of recipients) {
       if (send || review) this.#db.prepare("INSERT OR IGNORE INTO deliveries VALUES (?,?,'queued')").run(id,recipient);

@@ -4,10 +4,12 @@ import { z } from 'zod';
 import { dayOffset, today, type Observation, type Platform, type Content, type HistoryProgress } from '../shared/model.ts';
 import { dateWindows, periodDays, type Period } from '../shared/periods.ts';
 import { addObservations, transaction } from './store.ts';
-import { scheduledDay } from './schedule.ts';
+import { nextDue, scheduledDay } from './schedule.ts';
 import type { SecretStore } from './secrets.ts';
 import { creationDay, dailyHistory, limitHistory, providerMetrics, instagramBatchDays, youtubeBatchDays, youtubeDailyMetrics,
   youtubeTotalMetrics, type YouTubeTotalMetric } from './history-policy.ts';
+import { removePublicData, removePublicReportsForAccount } from './public-monitoring.ts';
+import { channelIdPattern, readYouTubePublicChannel, readYouTubePublicUploads, searchYouTubeChannels, youtubeLookup } from './youtube-public.ts';
 
 export const supportedProviders = ['YouTube','Instagram','TikTok','Facebook'] as const;
 export type Provider = typeof supportedProviders[number];
@@ -17,6 +19,8 @@ type Target = {customerId:string;accountId?:string};
 interface Attempt extends Target { provider: Provider; assetId?: string; verifier: string; redirect: string; expires: number; claimed?: boolean }
 interface Asset { id: string; label: string; photo?:string; handle?:string; accessToken?: string; createdAt?:string }
 interface Connection { token:Token;asset:Asset }
+type PublicSyncData = {channel:NonNullable<Awaited<ReturnType<typeof readYouTubePublicChannel>>>;
+  posts:Awaited<ReturnType<typeof readYouTubePublicUploads>>};
 interface AccountSelection extends Target {provider:Provider;assets:Asset[];token:Token;expires:number}
 type Post = Omit<Content,'id'> & {externalId:string};
 interface SyncData {
@@ -77,9 +81,11 @@ async function request<T>(url: URL | string, init?: RequestInit): Promise<{body:
         ['dailyLimitExceeded','quotaExceeded','rateLimitExceeded','userRateLimitExceeded'].includes(error.reason ?? ''));
     const retry = response.headers.get('retry-after');
     const wait = retry && /^\d+$/.test(retry) ? Date.now() + Number(retry)*1000 : Date.parse(retry ?? '');
+    const dailyQuota = host === 'www.googleapis.com' && body?.error?.errors?.some?.((error:{reason?:string}) =>
+      error.reason === 'quotaExceeded' || error.reason === 'dailyLimitExceeded');
     throw new ProviderError(limited ? 429 : response.status >= 400 ? response.status : 400,
       limited ? 'Provider rate limit reached' : 'Provider rejected the request (' + response.status + ')',
-      limited ? Math.max(Date.now()+60_000,Number.isFinite(wait) ? wait : 0) : undefined);
+      limited ? Math.max(Date.now()+60_000,Number.isFinite(wait) ? wait : dailyQuota ? Date.parse(nextDue(new Date(),0,'America/Los_Angeles')) : 0) : undefined);
   }
   return {body, response};
 }
@@ -293,10 +299,14 @@ export class Connectors {
     this.#port = port;
   }
 
-  configured(provider: Provider) { return !!this.#secrets.get<AppCredentials>('provider:' + provider); }
+  configured(provider: Provider) {
+    const config = this.#secrets.get<AppCredentials>('provider:' + provider);
+    return !!(config?.clientId && config.clientSecret);
+  }
+  publicConfigured() { return !!this.#secrets.get<AppCredentials>('provider:YouTube')?.apiKey; }
   historyMetrics(platform:Platform) {
     const config = this.#secrets.get<AppCredentials>('provider:'+platform);
-    return config ? providerMetrics(platform,!!config.monetary) : [];
+    return config && this.configured(platform as Provider) ? providerMetrics(platform,!!config.monetary) : [];
   }
   settings(provider:Provider) {
     const stored: Partial<AppCredentials> = this.#secrets.get<AppCredentials>('provider:'+provider) ?? {};
@@ -306,7 +316,10 @@ export class Connectors {
   configure(provider: Provider, config: Partial<AppCredentials>) {
     const stored = this.#secrets.get<AppCredentials>('provider:'+provider);
     const next = {...stored,...config};
-    if (!next.clientId || !next.clientSecret) throw new ProviderError(400,'Enter the developer app’s client ID and secret');
+    const oauth = !!next.clientId && !!next.clientSecret;
+    if (!oauth && (provider !== 'YouTube' || next.clientId || next.clientSecret || (!next.apiKey && !stored?.apiKey))) {
+      throw new ProviderError(400,'Enter OAuth credentials or a YouTube Data API key');
+    }
     this.#redirect(provider,next.redirect);
     this.#secrets.put('provider:' + provider,next);
     if (stored && (stored.clientId !== next.clientId || stored.clientSecret !== next.clientSecret || stored.redirect !== next.redirect)) {
@@ -413,10 +426,10 @@ export class Connectors {
   #saveAccount(target:Target, provider:Provider, asset:Asset, token:Token) {
     const customer = this.#db.prepare("SELECT id FROM customers WHERE id=? AND workspace='local' AND demo=0").get(target.customerId);
     if (!customer) throw new ProviderError(404,'Customer profile no longer available');
-    const duplicate = this.#db.prepare(`SELECT a.id,a.customerId FROM accounts a JOIN customers c ON c.id=a.customerId
+    const duplicate = this.#db.prepare(`SELECT a.id,a.customerId,a.monitoring FROM accounts a JOIN customers c ON c.id=a.customerId
       WHERE c.workspace='local' AND a.platform=? AND a.externalId=? ORDER BY a.customerId=? DESC LIMIT 1`)
       .get(provider,asset.id,target.customerId);
-    const account = target.accountId ? this.#db.prepare('SELECT id,externalId FROM accounts WHERE id=? AND customerId=? AND platform=?')
+    const account = target.accountId ? this.#db.prepare('SELECT id,externalId,monitoring FROM accounts WHERE id=? AND customerId=? AND platform=?')
       .get(target.accountId,target.customerId,provider) : undefined;
     if (target.accountId && !account) throw new ProviderError(404,'Account removed');
     if (account?.externalId && account.externalId !== asset.id) throw new ProviderError(409,'This profile is linked to a different channel.');
@@ -429,9 +442,10 @@ export class Connectors {
     transaction(this.#db, () => {
       if (!existing) this.#db.prepare('INSERT INTO accounts (id,customerId,platform,handle) VALUES (?,?,?,?)')
         .run(accountId,target.customerId,provider,(asset.handle || asset.label || provider).slice(0,120));
+      if ((account ?? duplicate)?.monitoring) removePublicData(this.#db,accountId);
       this.#secrets.put('account:' + accountId,{token,asset});
       this.#db.prepare(`UPDATE accounts SET externalId=?,connectionLabel=?,connectionImage=?,createdAt=COALESCE(?,createdAt),
-        connectionStatus='connected',connectionError=NULL WHERE id=?`).run(asset.id,asset.label,asset.photo ?? null,asset.createdAt ?? null,accountId);
+        monitoring=0,connectionStatus='connected',connectionError=NULL WHERE id=?`).run(asset.id,asset.label,asset.photo ?? null,asset.createdAt ?? null,accountId);
     });
     this.#creationRetry.delete(accountId);
     return accountId;
@@ -449,7 +463,7 @@ export class Connectors {
 
   #config(provider: Provider) {
     const config = this.#secrets.get<AppCredentials>('provider:' + provider);
-    if (!config) throw new ProviderError(400,'Register the provider app first');
+    if (!config?.clientId || !config.clientSecret) throw new ProviderError(400,'Register the provider OAuth app first');
     return config;
   }
 
@@ -507,7 +521,7 @@ export class Connectors {
   async fillAccountCreationDates(ids:string[]) {
     let changed = false;
     const lookup = this.#db.prepare(`SELECT a.id FROM accounts a JOIN customers c ON c.id=a.customerId
-      WHERE a.id=? AND c.workspace='local' AND a.platform='YouTube' AND a.createdAt IS NULL AND a.externalId IS NOT NULL
+      WHERE a.id=? AND c.workspace='local' AND a.platform='YouTube' AND a.monitoring=0 AND a.createdAt IS NULL AND a.externalId IS NOT NULL
       AND a.connectionStatus IN ('connected','error')`);
     const config = this.#secrets.get<AppCredentials>('provider:YouTube');
     if (!config) return false;
@@ -534,13 +548,123 @@ export class Connectors {
     return changed;
   }
 
-  #cooldown(provider:Provider) {
+  #cooldown(provider:Provider|'YouTubeData') {
     return Number(this.#db.prepare("SELECT payload FROM preferences WHERE workspace='local' AND name=?").get('cooldown:' + provider)?.payload ?? 0);
   }
 
-  #saveCooldown(provider:Provider,error:unknown) {
+  #saveCooldown(provider:Provider|'YouTubeData',error:unknown) {
     if (error instanceof ProviderError && error.retryAt) this.#db.prepare(`INSERT INTO preferences VALUES ('local',?,?)
       ON CONFLICT(workspace,name) DO UPDATE SET payload=excluded.payload`).run('cooldown:' + provider,String(error.retryAt));
+  }
+
+  #publicReader() {
+    const key = this.#secrets.get<AppCredentials>('provider:YouTube')?.apiKey;
+    if (!key) throw new ProviderError(400,'Save a YouTube Data API key in Platform Integrations');
+    return async <T>(resource:string,params:Record<string,string>) => {
+      const cooldown = this.#cooldown('YouTubeData');
+      if (cooldown > Date.now()) throw new ProviderError(429,'YouTube Data API quota exhausted until '+new Date(cooldown).toISOString());
+      try {
+        const {body} = await request<T>(endpoint('https://www.googleapis.com/youtube/v3/'+resource,{...params,key}));
+        return body;
+      } catch (error) {
+        this.#saveCooldown('YouTubeData',error);
+        throw error;
+      }
+    };
+  }
+
+  async searchPublicYouTube(term:string) {
+    const lookup = youtubeLookup(term);
+    if (!lookup) throw new ProviderError(400,'Enter a YouTube channel name, handle, ID or YouTube URL');
+    return searchYouTubeChannels(this.#publicReader(),lookup);
+  }
+
+  #publicAccount(channelId:string) {
+    return this.#db.prepare(`SELECT a.id,a.customerId,a.monitoring FROM accounts a JOIN customers c ON c.id=a.customerId
+      WHERE c.workspace='local' AND a.platform='YouTube' AND a.externalId=?`).get(channelId);
+  }
+
+  async addPublicYouTube(customerId:string,channelId:string) {
+    if (!channelIdPattern.test(channelId)) throw new ProviderError(400,'Choose a valid YouTube channel');
+    const duplicate = () => {
+      const account = this.#publicAccount(channelId);
+      if (!account) return;
+      if (account.customerId === customerId && account.monitoring) return String(account.id);
+      throw new ProviderError(409,'This YouTube channel is already assigned');
+    };
+    const existing = duplicate();
+    if (existing) return existing;
+    const data = await this.#loadPublicYouTube(channelId);
+    if (!data) throw new ProviderError(404,'Public YouTube channel not found');
+    return transaction(this.#db,() => {
+      const repeated = duplicate();
+      if (repeated) return repeated;
+      if (!this.#db.prepare("SELECT id FROM customers WHERE id=? AND workspace='local' AND demo=0").get(customerId)) {
+        throw new ProviderError(404,'Customer profile no longer available');
+      }
+      const id = randomUUID();
+      this.#db.prepare("INSERT INTO accounts (id,customerId,platform,handle,externalId,monitoring) VALUES (?,?,'YouTube',?,?,1)")
+        .run(id,customerId,channelId,channelId);
+      this.#storePublicYouTube(id,data);
+      return id;
+    });
+  }
+
+  async #loadPublicYouTube(channelId:string) {
+    const read = this.#publicReader();
+    const channel = await readYouTubePublicChannel(read,channelId).catch(error => {
+      if (error instanceof ProviderError && error.code === 404) return undefined;
+      throw error;
+    });
+    if (!channel) return;
+    const posts = await readYouTubePublicUploads(read,channelId,channel.uploads).catch(error => {
+      if (error instanceof ProviderError && error.code === 404) return [];
+      throw error;
+    });
+    return {channel,posts};
+  }
+
+  #storePublicYouTube(accountId:string,{channel,posts}:PublicSyncData) {
+    const now = new Date();
+    const at = now.toISOString();
+    const day = at.slice(0,10);
+    const {views,subscribers,videos} = channel.counts;
+    if (channel.hiddenSubscribers) {
+      const {changes} = this.#db.prepare('UPDATE youtube_public_samples SET subscribers=NULL WHERE accountId=? AND subscribers IS NOT NULL').run(accountId);
+      if (changes) removePublicReportsForAccount(this.#db,accountId);
+    }
+    this.#db.prepare(`INSERT INTO youtube_public_samples VALUES (?,?,?,?,?,?) ON CONFLICT(accountId,day)
+      DO UPDATE SET capturedAt=excluded.capturedAt,views=excluded.views,subscribers=excluded.subscribers,videos=excluded.videos`)
+      .run(accountId,day,now.getTime(),views,subscribers,videos);
+    this.#db.prepare('DELETE FROM contents WHERE accountId=?').run(accountId);
+    const put = this.#db.prepare('INSERT INTO contents VALUES (?,?,?,?,?,?,?,?,?,?)');
+    for (const post of posts) {
+      const id = createHash('sha256').update(accountId+'|'+post.externalId).digest('hex');
+      put.run(id,accountId,post.title,post.kind,post.published,post.url,post.views,post.likes,post.comments,null);
+    }
+    this.#db.prepare(`UPDATE accounts SET lastSync=?,connectionLabel=?,connectionImage=?,createdAt=?,connectionStatus='public',connectionError=NULL
+      WHERE id=?`).run(at,channel.label,channel.photo ?? null,channel.createdAt ?? null,accountId);
+    this.#db.prepare("INSERT INTO sync_logs VALUES (?,?,?,'ok',?)")
+      .run(randomUUID(),accountId,at,'YouTube Data API · public channel snapshot');
+  }
+
+  async #syncPublicYouTube(accountId:string,channelId:string) {
+    if (this.#running.has(accountId)) throw new ProviderError(409,'A sync is already running');
+    this.#running.add(accountId);
+    try {
+      const data = await this.#loadPublicYouTube(channelId);
+      if (!data) {
+        transaction(this.#db,() => removePublicData(this.#db,accountId));
+        throw new ProviderError(404,'Public YouTube channel no longer available');
+      }
+      transaction(this.#db,() => this.#storePublicYouTube(accountId,data));
+      return {observations:0,contents:data.posts.length,history:'snapshots' as const};
+    } catch (error) {
+      const message = error instanceof ProviderError ? error.message : 'Public sync failed';
+      this.#db.prepare("UPDATE accounts SET connectionStatus='error',connectionError=? WHERE id=?").run(message,accountId);
+      this.#db.prepare("INSERT INTO sync_logs VALUES (?,?,?,'error',?)").run(randomUUID(),accountId,new Date().toISOString(),message);
+      throw new ProviderError(error instanceof ProviderError ? error.code : 500,message);
+    } finally { this.#running.delete(accountId); }
   }
 
   async youtubeTotals(accountId:string,range:Period,metrics:YouTubeTotalMetric[]) {
@@ -571,6 +695,11 @@ export class Connectors {
 
   async sync(accountId: string, platform: Platform, start = dayOffset(today(),-30), end = dayOffset(today(),-1),
     {historical = false,refreshExisting = false,metrics}:{historical?:boolean;refreshExisting?:boolean;metrics?:Observation['metric'][]} = {}) {
+    const publicAccount = this.#db.prepare('SELECT externalId FROM accounts WHERE id=? AND monitoring=1').get(accountId);
+    if (publicAccount) {
+      if (historical) throw new ProviderError(422,'Public YouTube snapshots cannot be backfilled');
+      return this.#syncPublicYouTube(accountId,String(publicAccount.externalId));
+    }
     const probe = this.#creationProbes.get(accountId);
     if (probe) await probe;
     if (this.#running.has(accountId)) throw new ProviderError(409,'A sync is already running');

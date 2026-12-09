@@ -3,12 +3,13 @@ import { dayOffset, incompleteTotal, metrics, type Account, type Analysis, type 
 import { comparisonPeriod, dateWindows, monthPeriods, periodDays, yearPeriods, type Period } from '../shared/periods.ts';
 import { creationDay, dailyHistory, isYouTubeTotalMetric, supportedHistoryMetric, youtubeVerificationRange } from './history-policy.ts';
 import { youtubeTotalEvidence } from './youtube-verification.ts';
+import { publicMonitoringRows } from './public-monitoring.ts';
 
 const sourceOrder = { manual: 4, api: 3, import: 2, demo: 1 };
 
 export function accountList(db: DatabaseSync, query: Partial<Query> = {}) {
   return db.prepare(`SELECT a.id,a.customerId,a.platform,a.handle,a.demo,a.lastSync,a.connectionStatus,a.connectionError,a.connectionLabel,a.connectionImage,a.externalId,
-    a.quota,a.createdAt,c.name AS customer FROM accounts a JOIN customers c ON c.id=a.customerId
+    a.quota,a.createdAt,a.monitoring,c.name AS customer FROM accounts a JOIN customers c ON c.id=a.customerId
     WHERE c.workspace='local' AND (?='' OR a.customerId=?) AND (?='' OR c."group"=?) AND (?='' OR a.platform=?) AND (?='' OR a.id=?)
     ORDER BY c.name,a.platform,a.handle`).all(query.customerId ?? '',query.customerId ?? '',query.customerGroup ?? '',query.customerGroup ?? '',
       query.platform ?? '', query.platform ?? '',
@@ -32,12 +33,13 @@ export function analysisScopes(db:DatabaseSync, query:Query) {
 export function availablePeriod(db:DatabaseSync, query:Partial<Query>):Period|null {
   const observations = db.prepare("SELECT MIN(day) start, MAX(day) end FROM observations WHERE accountId=? AND day>=? AND status='observed'");
   const contents = db.prepare('SELECT substr(MIN(published),1,10) start, substr(MAX(published),1,10) end FROM contents WHERE accountId=? AND published>=?');
+  const publicDays = db.prepare('SELECT MIN(day) start, MAX(day) end FROM youtube_public_samples WHERE accountId=?');
   let start:string|undefined, end:string|undefined;
   for (const account of selectedAccounts(db,query)) {
     const created = creationDay(account);
     const saved = observations.get(account.id,created ?? '')!;
-    const local = saved.start ? saved : contents.get(account.id,created ?? '')!;
-    const bounds = account.platform === 'YouTube' && created && account.externalId
+    const local = account.monitoring ? publicDays.get(account.id)! : saved.start ? saved : contents.get(account.id,created ?? '')!;
+    const bounds = account.platform === 'YouTube' && !account.monitoring && created && account.externalId
       && (account.connectionStatus === 'connected' || account.connectionStatus === 'error') ? dailyHistory(account.platform) : undefined;
     const first = bounds && created ? (created > bounds.start ? created : bounds.start) : undefined;
     const candidates = [local, ...(bounds && first && first <= bounds.end ? [{start:first,end:bounds.end}] : [])];
@@ -96,8 +98,11 @@ function* sliceDays(index:MetricIndex|undefined, start:string, end:string, stock
 }
 
 export function analyze(db: DatabaseSync, query: Query): Analysis {
-  const {accounts,comparison} = analysisScopes(db,query);
+  const selection = analysisScopes(db,query);
   const {start:compareStart,end:compareEnd} = comparisonPeriod(query);
+  const publicMonitoring = publicMonitoringRows(db,selection.accounts,selection.comparison,query,{start:compareStart,end:compareEnd});
+  const accounts = selection.accounts.filter(account => !account.monitoring);
+  const comparison = selection.comparison.filter(account => !account.monitoring);
   const observations = new Map<string,Map<Metric,MetricIndex>>();
   const availability = new Map([...accounts,...comparison].map(account => [account.id,
     account.externalId && !account.demo ? dailyHistory(account.platform) : undefined]));
@@ -272,7 +277,7 @@ export function analyze(db: DatabaseSync, query: Query): Analysis {
         complete:current.coverage.observed === current.coverage.expected}];
     })) as Analysis['months'][number]['metrics'],
   }));
-  return { query: { ...query, compareStart, compareEnd }, summary, series, byPlatform,
+  return { query: { ...query, compareStart, compareEnd }, summary, series, byPlatform, publicMonitoring,
     months:years ? [] : periods, yearRanges:years ? periods : undefined, accounts: accounts.map(account => ({
     ...account, views: forMetric([account],'views'), likes: forMetric([account],'likes'), followers: forMetric([account],'followers'),
   })) };

@@ -11,6 +11,7 @@ function stripMonitoringFromRecoveryCopy(path:string) {
     if (Number(copy.prepare('PRAGMA user_version').get()?.user_version) < 6) return;
     copy.exec('PRAGMA secure_delete=ON');
     transaction(copy,() => stripPublicDataFromBackup(copy));
+    if (Number(copy.prepare('PRAGMA user_version').get()?.user_version) >= 7) copy.exec('DELETE FROM youtube_upload_scans');
     copy.exec('VACUUM; PRAGMA journal_mode=DELETE');
   } finally { copy.close(); }
 }
@@ -24,6 +25,7 @@ export async function saveBackup(db: DatabaseSync, path: string) {
     try {
       copy.exec('PRAGMA secure_delete=ON');
       if (Number(copy.prepare('PRAGMA user_version').get()?.user_version) >= 6) transaction(copy,() => stripPublicDataFromBackup(copy));
+      if (Number(copy.prepare('PRAGMA user_version').get()?.user_version) >= 7) copy.exec('DELETE FROM youtube_upload_scans');
       copy.exec(`DELETE FROM secrets;
         UPDATE accounts SET connectionStatus=NULL,connectionError=NULL,quota=NULL;
         UPDATE reports SET delivery='archived' WHERE delivery IN ('queued','review');

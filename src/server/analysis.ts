@@ -42,7 +42,8 @@ export function availablePeriod(db:DatabaseSync, query:Partial<Query>):Period|nu
     const bounds = account.platform === 'YouTube' && !account.monitoring && created && account.externalId
       && (account.connectionStatus === 'connected' || account.connectionStatus === 'error') ? dailyHistory(account.platform) : undefined;
     const first = bounds && created ? (created > bounds.start ? created : bounds.start) : undefined;
-    const candidates = [local, ...(bounds && first && first <= bounds.end ? [{start:first,end:bounds.end}] : [])];
+    const candidates = [local, ...(account.monitoring ? [contents.get(account.id,'')!] : []),
+      ...(bounds && first && first <= bounds.end ? [{start:first,end:bounds.end}] : [])];
     for (const range of candidates) {
       if (typeof range.start === 'string' && (!start || range.start < start)) start = range.start;
       if (typeof range.end === 'string' && (!end || range.end > end)) end = range.end;

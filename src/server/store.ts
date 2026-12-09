@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { dayOffset, today, type Observation } from '../shared/model.ts';
 
 const workspace = 'local';
-export const databaseVersion = 6;
+export const databaseVersion = 7;
 const migration = `
   CREATE TABLE workspaces(id TEXT PRIMARY KEY, actor TEXT NOT NULL);
   INSERT INTO workspaces VALUES ('local','operator');
@@ -105,6 +105,22 @@ export function openStore(path: string) {
         expiresAt INTEGER NOT NULL, accountIds TEXT NOT NULL
       ) WITHOUT ROWID;
       PRAGMA user_version=6;`);
+    if (version < 7) db.exec(`
+      CREATE TABLE youtube_upload_scans(
+        accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        playlist TEXT NOT NULL, cursor TEXT, generation TEXT NOT NULL, startedAt INTEGER NOT NULL,
+        pages INTEGER NOT NULL, entries INTEGER NOT NULL, videos INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      CREATE TABLE youtube_video_details(
+        contentId TEXT PRIMARY KEY REFERENCES contents(id) ON DELETE CASCADE,
+        generation TEXT NOT NULL, capturedAt INTEGER NOT NULL, details TEXT NOT NULL
+      ) WITHOUT ROWID;
+      CREATE INDEX youtube_video_capture ON youtube_video_details(capturedAt);
+      CREATE INDEX contents_account_views ON contents(accountId,views DESC,id);
+      INSERT INTO youtube_video_details (contentId,generation,capturedAt,details)
+        SELECT p.id,'',CAST(unixepoch(a.lastSync,'subsec')*1000 AS INTEGER),'{}'
+        FROM contents p JOIN accounts a ON a.id=p.accountId WHERE a.monitoring=1 AND unixepoch(a.lastSync) IS NOT NULL;
+      PRAGMA user_version=7;`);
   });
   return db;
 }

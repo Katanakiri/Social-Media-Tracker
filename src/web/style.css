@@ -152,3 +152,4 @@ footer { padding:17px 0; color:var(--muted); display:flex; justify-content:space
 }
 @media(max-width:455px){.top-actions{gap:1px}.search input{width:75px}.search{height:31px;padding-inline:5px;gap:4px}.breadcrumb{font-size:11px}.notification-icon{display:none}.button{white-space:normal}.client-grid,.provider-grid,.workspace-grid{grid-template-columns:1fr}.form-grid{gap:8px}.chart-controls{gap:3px}.chart-controls select{max-width:90px}.panel-title{align-items:flex-start}.chart-panel,.distribution,.section-panel,.client{padding:12px}.accounts-overview .panel-title{padding:12px}.filter-spacer{display:none}.filters{gap:5px;padding:7px}.select-shell{padding-inline:5px}.select-shell select{max-width:135px}.stat-top .missing-text{max-width:55px;}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;}}
+.metadata-value { white-space:pre-wrap; overflow-wrap:anywhere; }

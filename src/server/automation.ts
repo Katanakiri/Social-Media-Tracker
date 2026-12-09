@@ -183,7 +183,8 @@ export class Automation {
                 const publicAccounts = accounts.filter(account => account.monitoring);
                 if (due === dueDates.at(-1)) {
                   for (const account of publicAccounts) {
-                    if (missed && account.lastSync?.slice(0,10) === current.slice(0,10)) continue;
+                    if (missed && account.lastSync?.slice(0,10) === current.slice(0,10)
+                      && !this.#connectors.syncProgress(account.id)?.uploads?.paused) continue;
                     try { await this.#connectors.sync(account.id,account.platform); }
                     catch { failures++; }
                   }

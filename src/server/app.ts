@@ -214,18 +214,28 @@ export async function makeApp(options: Options = {}) {
     const filters = payload(accountScope.extend({
       start:z.iso.date().optional(),end:z.iso.date().optional(),search:z.string().max(150).default(''),
       sort:z.enum(['views','likes','comments','shares','published']).default('views'),
-      page:z.coerce.number().int().min(1).max(10000).default(1)}),request.query);
-    const accounts = selectedAccounts(db,filters);
+      monitoringOnly:z.literal('true').optional(),page:z.coerce.number().int().min(1).default(1)}),request.query);
+    const accounts = selectedAccounts(db,filters).filter(account => !filters.monitoringOnly || account.monitoring);
     if (!accounts.length) return {items:[],count:0};
-    const sql = `FROM contents p JOIN accounts a ON a.id=p.accountId JOIN customers c ON c.id=a.customerId
-      WHERE a.id IN (SELECT value FROM json_each(?))
-      AND (?='' OR p.published>=?) AND (?='' OR substr(p.published,1,10)<=?) AND instr(lower(p.title),lower(?))>0`;
-    const params = [filters.start,filters.end].flatMap(value => [value ?? '',value ?? '']);
-    const args = [JSON.stringify(accounts.map(account => account.id)),...params,filters.search];
+    const criteria = ['p.accountId IN (SELECT value FROM json_each(?))'];
+    const args = [JSON.stringify(accounts.map(account => account.id))];
+    if (filters.start) {criteria.push('p.published>=?');args.push(filters.start);}
+    if (filters.end) {criteria.push('p.published<=?');args.push(filters.end+'\uffff');}
+    if (filters.search) {criteria.push('instr(lower(p.title),lower(?))>0');args.push(filters.search);}
+    const where = ' WHERE '+criteria.join(' AND ');
+    const count = Number(db.prepare('SELECT COUNT(*) AS count FROM contents p'+where).get(...args)?.count);
+    if (filters.page > Math.ceil(count/30)) return {items:[],count};
     const items = db.prepare(`SELECT p.*,a.platform,CASE WHEN a.monitoring=1 THEN COALESCE(a.connectionLabel,a.handle) ELSE a.handle END AS handle,
-      a.monitoring,c.name AS customer ${sql}
+      a.monitoring,c.name AS customer,d.capturedAt FROM contents p JOIN accounts a ON a.id=p.accountId
+      JOIN customers c ON c.id=a.customerId LEFT JOIN youtube_video_details d ON d.contentId=p.id ${where}
       ORDER BY p.${filters.sort} DESC NULLS LAST,p.id LIMIT 30 OFFSET ?`).all(...args,(filters.page-1)*30);
-    return {items,count:Number(db.prepare('SELECT COUNT(*) AS count ' + sql).get(...args)?.count)};
+    return {items,count};
+  });
+  app.get('/api/contents/:id/youtube',async request => {
+    const {id:contentId} = payload(z.object({id:z.string().regex(/^[\da-f-]{36,64}$/i)}),request.params);
+    const result = db.prepare(`SELECT d.details,d.capturedAt FROM youtube_video_details d JOIN contents p ON p.id=d.contentId
+      JOIN accounts a ON a.id=p.accountId JOIN customers c ON c.id=a.customerId WHERE c.workspace='local' AND p.id=?`).get(contentId);
+    return result ? {details:JSON.parse(String(result.details)),capturedAt:result.capturedAt} : {details:null};
   });
   app.get('/api/contents/:id/samples',async request => {
     const {id:contentId} = payload(z.object({id:z.string().regex(/^[\da-f-]{36,64}$/i)}),request.params);
@@ -302,9 +312,10 @@ export async function makeApp(options: Options = {}) {
     return {channels:await connectors.searchPublicYouTube(query)};
   });
   app.post('/api/monitoring/youtube',async request => {
-    const {customerId,channelId} = payload(z.object({customerId:id,channelId:z.string().regex(channelIdPattern)}),request.body);
+    const {customerId,channelId,deferUploads} = payload(z.object({customerId:id,channelId:z.string().regex(channelIdPattern),
+      deferUploads:z.boolean().default(false)}),request.body);
     if (requireCustomer(customerId).demo) throw new ProviderError(400,'Create a real customer profile to monitor a channel');
-    return {id:await connectors.addPublicYouTube(customerId,channelId)};
+    return {id:await connectors.addPublicYouTube(customerId,channelId,deferUploads)};
   });
   app.post('/api/connections/start',async request => {
     const {customerId,provider} = payload(z.object({customerId:id,provider:providerName}),request.body);

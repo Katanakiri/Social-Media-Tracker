@@ -63,4 +63,4 @@ npm start -- --restore tracker-backup.sqlite
 
 `npm run typecheck`, `npm test` und `npm run build` prüfen den Stand. Die Tests decken unter anderem Import, Nullwerte und Datenlücken, Gruppen- und Einzel-PDFs, Versand mit bestätigter Adresse, Backup, einen nachgebildeten YouTube-OAuth-Ablauf und die Nachholmodi ab. Windows- und Linux-CI ist eingerichtet. Live-Zugänge und tatsächliche SMTP-Zustellung stehen zur Abnahme aus.
 
-[Architektur und Datenmodell](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Machbarkeit aller Anforderungen](REQUIREMENTS.md) · [Arbeitsanweisungen](AGENTS.md)
+[Architektur und Datenmodell](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Machbarkeit aller Anforderungen](REQUIREMENTS.md) · [Arbeitsanweisungen](AGENTS.md) · [Bestandsaufnahme der Projektgrenzen](GRENZEN.md)

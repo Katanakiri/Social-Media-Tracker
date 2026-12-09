@@ -39,7 +39,8 @@ export interface PublicSnapshot {
 }
 export interface PublicMonitoringRow {
   accountId:string; channelId:string; label:string; customer:string; lastSync:string|null;
-  current:PublicSnapshot|null; previous:PublicSnapshot|null;
+  current:PublicSnapshot|null; previous:PublicSnapshot|null; latest:PublicSnapshot|null;
+  publishedVideos:number; oldestVideoAt:number|null;
 }
 export interface Observation {
   accountId: string; day: string; metric: Exclude<Metric, 'engagement'>; value: number | null;
@@ -66,6 +67,7 @@ export interface HistoryProgress {
   id: string; status: 'queued'|'running'|'done'; completed:number; total:number; failed:number;
   current?:{account:string;start:string;end:string};
   metadataUpdated?:boolean;
+  uploads?:{pages:number;entries:number;videos:number;paused?:boolean;retryAt?:number};
 }
 export interface Summary {
   value: number | null; previous: number | null; difference: number | null; change: number | null; currency: string;

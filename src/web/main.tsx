@@ -100,7 +100,7 @@ function App() {
       case 'data': return <DataPage {...common}/>;
       case 'automations': return <OperationsPage {...common}/>;
       case 'settings': return <SettingsPage state={state} t={t} lang={language} setLang={setLanguage} dark={dark} setDark={setDark} operate={operate}/>;
-      default: return <Dashboard data={analysis.data} lang={language} t={t} onNav={nav} search={search}/>;
+      default: return <Dashboard data={analysis.data} lang={language} t={t} onNav={nav} search={search} version={version}/>;
     }
   }
 

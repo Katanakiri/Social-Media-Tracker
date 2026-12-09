@@ -13,6 +13,17 @@ export async function fetchHistory(query:Query,metrics:Metric[] | undefined,upda
 }
 
 export function HistoryState({state,t}:{state?:HistoryProgress;t:Translate}) {
+  if (state?.uploads) {
+    const uploads = state.uploads;
+    const label = uploads.paused ? t('Upload-Abruf unterbrochen','Upload sync interrupted') : t('YouTube-Uploads abrufen','Fetching YouTube uploads');
+    return <div className="banner wide history-progress" role="status" aria-live="polite">
+      <div><b>{label}</b><small>{uploads.pages} {t('API-Seiten','API pages')} · {uploads.entries} {t('Einträge geprüft','entries checked')}
+        {' · '}{uploads.videos} {t('Videos gespeichert','videos saved')}</small>
+        {uploads.paused && <small>{uploads.retryAt ? t('Nächster Versuch ab','Retry from')+' '+new Date(uploads.retryAt).toLocaleString()
+          : t('Beim nächsten Abruf geht es an der gespeicherten Stelle weiter.','The next sync starts from the saved checkpoint.')}</small>}</div>
+      {!uploads.paused && <progress aria-label={label}/>}
+    </div>;
+  }
   if (!state || state.status === 'done' && !state.failed) return null;
   const label = t('Historische Daten abrufen','Fetching historical data');
   return <div className="banner wide history-progress" role="status" aria-live="polite">

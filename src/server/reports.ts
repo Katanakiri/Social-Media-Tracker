@@ -7,7 +7,7 @@ import { dailyBaseline, metricLabel, metrics, sourceLabel, type Analysis, type C
   type PublicSnapshot, type Query, type ReportOptions, type Summary } from '../shared/model.ts';
 import { metricTrend } from '../shared/periods.ts';
 import { transaction } from './store.ts';
-import { storePublicReport } from './public-monitoring.ts';
+import { publicReportVideos, storePublicReport } from './public-monitoring.ts';
 
 const ink = '#18243b';
 const muted = '#4c5d76';
@@ -182,31 +182,33 @@ function drawPublicMonitoring(doc:Doc,rows:PublicMonitoringRow[],t:Translate,num
   text(doc,t('Öffentliches YouTube-Monitoring','Public YouTube monitoring'),x,y,width,{size:17,bold:true,height:23});
   text(doc,t('YouTube Data API · kumulierte Kanalstände · Abonnentenzahl ggf. gerundet.',
     'YouTube Data API · cumulative channel snapshots · subscriber counts may be rounded.'),x,y+26,width,{size:8,color:muted});
-  const columns = [x+9,x+178,x+345];
-  [t('YouTube-Kanal','YouTube channel'),t('Zeitraum','Selected period'),t('Vergleich','Comparison')].forEach((label,index) =>
-    text(doc,label,columns[index],y+46,157,{size:9,bold:true}));
+  const columns = [x+9,x+143,x+269,x+393];
+  [t('YouTube-Kanal','YouTube channel'),t('Letzter Abruf','Latest snapshot'),t('Stand im Zeitraum','In-period snapshot'),
+    t('Vergleich','Comparison')].forEach((label,index) => text(doc,label,columns[index],y+46,116,{size:9,bold:true}));
   rows.forEach((row,index) => {
     const top = y+62+index*66;
     if (index%2 === 0) doc.rect(x,top,width,65).fill(pale);
-    text(doc,row.label,columns[0],top+7,159,{size:10,bold:true});
-    doc.link(columns[0],top+7,159,12,'https://www.youtube.com/channel/'+row.channelId);
-    text(doc,row.customer,columns[0],top+23,159,{size:8,color:muted});
+    text(doc,row.label,columns[0],top+7,124,{size:10,bold:true});
+    doc.link(columns[0],top+7,124,12,'https://www.youtube.com/channel/'+row.channelId);
+    text(doc,row.customer,columns[0],top+23,124,{size:8,color:muted});
+    if (row.publishedVideos) text(doc,number.format(row.publishedVideos)+' '+t('Videos im Zeitraum','videos in period'),columns[0],top+35,124,{size:8});
     const sample = (value:PublicSnapshot|null,left:number) => {
       if (!value) {
-        text(doc,'—',left,top+7,160,{size:10,color:muted});
+        text(doc,t('Kein Messpunkt','No snapshot'),left,top+7,116,{size:8,color:muted});
         return;
       }
-      text(doc,new Date(value.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',left,top+7,160,{size:8,color:muted});
+      text(doc,new Date(value.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',left,top+7,116,{size:8,color:muted});
       const count = (value:number|null) => value === null ? '—' : number.format(value);
-      text(doc,t('Aufrufe','Views')+' · '+count(value.views),left,top+20,160,{size:9,bold:true});
-      text(doc,t('Abonnenten','Subscribers')+' · '+count(value.subscribers),left,top+34,160,{size:8});
-      text(doc,t('Öffentliche Videos','Public videos')+' · '+count(value.videos),left,top+47,160,{size:8});
+      text(doc,t('Aufrufe','Views')+' · '+count(value.views),left,top+20,116,{size:9,bold:true});
+      text(doc,t('Abonnenten','Subscribers')+' · '+count(value.subscribers),left,top+34,116,{size:8});
+      text(doc,t('Öffentliche Videos','Public videos')+' · '+count(value.videos),left,top+47,116,{size:8});
     };
-    sample(row.current,columns[1]);
-    sample(row.previous,columns[2]);
+    sample(row.latest,columns[1]);
+    sample(row.current,columns[2]);
+    sample(row.previous,columns[3]);
   });
-  text(doc,t('Öffentliche YouTube-Daten sind zeitlich begrenzt. Aktualisiere oder lösche exportierte Kopien binnen 30 Tagen ab Abruf.',
-    'Public YouTube data is time-limited. Refresh or delete exported copies within 30 days of collection.'),
+  text(doc,t('Historische Messpunkte beginnen mit dem ersten Abruf. Aktualisiere oder lösche öffentliche Daten in Kopien binnen 30 Tagen ab Abruf.',
+    'Historical snapshots begin with the first sync. Refresh or delete public data in exported copies within 30 days of collection.'),
     x,y+69+rows.length*66,width,{size:8,color:muted,height:25});
 }
 
@@ -367,6 +369,32 @@ export async function makePdf(db: DatabaseSync, options: ReportOptions, analysis
     drawPublicMonitoring(doc,analysis.publicMonitoring.slice(start,start+10),t,number,x,40,width);
     reportFooter(doc,page++,generated,t);
   }
+  const names = new Map(analysis.publicMonitoring.map(row => [row.accountId,row.label]));
+  let videoRows = 0;
+  for (const video of publicReportVideos(db,analysis.publicMonitoring,options)) {
+    const row = videoRows % 15;
+    if (!row) {
+      if (videoRows) reportFooter(doc,page++,generated,t);
+      doc.addPage();
+      doc.rect(0,0,doc.page.width,6).fill(options.color);
+      text(doc,t('Im Zeitraum veröffentlichte Videos','Videos published in the selected period'),x,37,width,{size:18,bold:true,height:24});
+      text(doc,t('Kumulierte öffentliche Videozähler zum jeweiligen Abruf · Veröffentlichung und Erfassung in UTC.',
+        'Cumulative public video counters at collection time · publication and collection in UTC.'),x,65,width,{size:8,color:muted});
+      [t('Video','Video'),t('Aufrufe','Views'),t('Likes','Likes'),t('Kommentare','Comments')].forEach((label,index) =>
+        text(doc,label,x+[9,285,361,431][index],91,73,{size:8,bold:true}));
+    }
+    const y = 110+row*42;
+    if (row%2 === 0) doc.rect(x,y,width,41).fill(pale);
+    text(doc,video.title,x+9,y+6,265,{size:9,bold:true});
+    doc.link(x+9,y+6,265,14,video.url);
+    text(doc,(names.get(video.accountId) ?? '')+' · '+video.published.slice(0,10),x+9,y+21,265,{size:7,color:muted});
+    [video.views,video.likes,video.comments].forEach((value,index) =>
+      text(doc,value === null ? '—' : number.format(value),x+[285,361,431][index],y+6,71,{size:9}));
+    text(doc,t('Abruf','Collected')+' · '+new Date(video.capturedAt).toISOString().slice(0,16).replace('T',' '),
+      x+285,y+21,216,{size:7,color:muted});
+    videoRows++;
+  }
+  if (videoRows) reportFooter(doc,page,generated,t);
   doc.end();
   return buffer;
 }

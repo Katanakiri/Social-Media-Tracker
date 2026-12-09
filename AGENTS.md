@@ -13,6 +13,17 @@ Der Nutzer hat den Bau der ersten lokalen Webanwendung freigegeben. Die bestäti
 - Halte Berechtigungsdaten im Backend und verwende im Repository ausschließlich Platzhalter oder synthetische Fixtures. Bereinige Logs von Token, SMTP-Daten und unnötigen personenbezogenen Daten.
 - Bewahre Idempotenz für Abrufe, Imports und Jobs. Nachholverhalten ist konfigurierbar. Standardmäßig werden alle nachholbaren PDFs archiviert und je wirksamer Regel und Ziel ausschließlich das jüngste versandfähige PDF automatisch versendet. Änderungen an Löschung, Backup, Restore und Versand erfordern Prüfungen der Auswirkungen auf bereits gespeicherte Daten.
 
+## Funktionsumfang und Grenzen
+
+Diese Regeln gelten für alle bestehenden und künftigen Funktionen, Plattformen und Integrationen.
+
+- Hole vor neuen künstlichen Funktions-, Mengen-, Zeit-, Speicher- oder Abrufgrenzen die Zustimmung des Nutzers ein. Erläutere den Bedarf, die Vor- und Nachteile und die Alternativen.
+- Stimme wesentliche Architekturentscheidungen und Änderungen am vorgesehenen Funktionsumfang vorab mit dem Nutzer ab. Erhalte bestehende Funktionen und besprich Reduzierungen oder Entfernungen ausdrücklich.
+- Verarbeite grundsätzlich alle verfügbaren und zulässigen Daten. Kommuniziere und dokumentiere technisch oder rechtlich zwingende Grenzen externer APIs.
+- Löse Performanceprobleme mit Paginierung, Caching, optimierten Datenbankabfragen und ressourcenschonender Verarbeitung.
+- Hole vor kostenpflichtigen Diensten, APIs oder Abonnements die ausdrückliche Zustimmung des Nutzers ein.
+- Bevorzuge nachvollziehbare, wartbare und skalierbare Lösungen mit möglichst wenig Komplexität. Erhalte das konsistente und benutzerfreundliche Design.
+
 ## Qualität und Nachweise
 
 - Prüfe Änderungen über ihren regulären Einstiegspunkt. Decke insbesondere fehlende Daten, Quellenkonflikte, Zeitfenster, Quoten, Retry, Wiederanlauf und die bei der Änderung betroffene Datenmigration ab.

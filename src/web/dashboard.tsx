@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Activity, ArrowDownToLine, ArrowRight, BarChart3, CalendarDays, ChevronDown, Eye, Heart, MessageSquare, MousePointer2, Settings2, Share2, UserPlus, Users, ChartNoAxesCombined, CircleHelp } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, Pie, PieChart, Cell, ReferenceLine } from 'recharts';
-import { dailyBaseline, dashboardRange, dayOffset, defaults, isPartialValue, metricLabel, metrics, platforms, sourceLabel, today, type Account, type Analysis, type Chart, type CompareMode, type Customer, type Language, type Metric, type Platform, type PublicSnapshot, type Query } from '../shared/model.ts';
+import { dailyBaseline, dashboardRange, dayOffset, defaults, isPartialValue, metricLabel, metrics, platforms, sourceLabel, today, type Account, type Analysis, type Chart, type CompareMode, type Content, type Customer, type Language, type Metric, type Platform, type PublicSnapshot, type Query } from '../shared/model.ts';
 import { calendarPreset, comparisonMode, metricTrend } from '../shared/periods.ts';
 import { amount, Change, colors, Coverage, Dialog, format, PlatformIcon, shortDate, useResource, type Translate } from './ui.tsx';
 import { CalendarMonths, ComparisonFields, ComparisonOptions, EntirePeriodOption, PeriodFields, comparisonFields, comparisonScope, entirePeriod } from './periods.tsx';
@@ -95,23 +95,51 @@ function PublicMonitoring({data,lang,t,search}:{data:Analysis;lang:Language;t:Tr
     <b>{t('Aufrufe','Views')} · {format(value.views,lang)}</b>
     <small>{t('Abonnenten','Subscribers')} · {format(value.subscribers,lang)}</small>
     <small>{t('Öffentliche Videos','Public videos')} · {format(value.videos,lang)}</small>
-  </> : '—';
+  </> : <small>{t('Kein Messpunkt','No snapshot')}</small>;
   return <section className="panel accounts-overview">
     <div className="panel-title"><div><h2>{t('Öffentliches YouTube-Monitoring','Public YouTube monitoring')}</h2>
-      <p>{t('Kumulierte Kanalstände aus der YouTube Data API. Abonnentenzahlen können gerundet sein.',
-        'Cumulative channel snapshots from the YouTube Data API. Subscriber counts may be rounded.')}</p></div></div>
+      <p>{t('Kumulierte Kanalstände aus der YouTube Data API. Historische Messpunkte beginnen mit dem ersten Abruf.',
+        'Cumulative channel snapshots from the YouTube Data API. Historical snapshots begin with the first sync.')}</p></div></div>
     <div className="table-scroll"><table><thead><tr><th>{t('YouTube-Kanal','YouTube channel')}</th>
-      <th>{t('Ausgewählter Zeitraum','Selected period')}<small>{data.query.start} – {data.query.end}</small></th>
+      <th>{t('Letzter Abruf','Latest snapshot')}</th>
+      <th>{t('Stand im Zeitraum','In-period snapshot')}<small>{data.query.start} – {data.query.end}</small></th>
       <th>{t('Vergleichszeitraum','Comparison period')}<small>{data.query.compareStart} – {data.query.compareEnd}</small></th></tr></thead>
       <tbody>{rows.map(row => <tr key={row.accountId}><td><div className="inline"><PlatformIcon platform="YouTube"/><div>
         <a href={'https://www.youtube.com/channel/'+row.channelId} target="_blank" rel="noreferrer"><b>{row.label}</b></a>
-        <small>{row.customer}</small></div></div></td><td>{snapshot(row.current)}</td><td>{snapshot(row.previous)}</td></tr>)}
-      {!rows.length && <tr><td colSpan={3} className="table-empty">{t('Keine passenden Kanäle','No matching channels')}</td></tr>}</tbody>
+        <small>{row.customer}</small></div></div></td><td>{snapshot(row.latest)}</td><td>{snapshot(row.current)}</td><td>{snapshot(row.previous)}</td></tr>)}
+      {!rows.length && <tr><td colSpan={4} className="table-empty">{t('Keine passenden Kanäle','No matching channels')}</td></tr>}</tbody>
     </table></div>
   </section>;
 }
 
-export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Language;t:Translate;onNav:(page:string)=>void;search:string}) {
+function PublicVideoTable({query,lang,t,search,version}:{query:Query;lang:Language;t:Translate;search:string;version:number}) {
+  const [page,setPage] = useState(1);
+  const {start,end,accountId,customerId,customerGroup,platform} = query;
+  const params = new URLSearchParams(Object.entries({start,end,accountId,customerId,customerGroup,platform,
+    monitoringOnly:'true',sort:'published',page:String(page),search}).filter((entry):entry is [string,string] => !!entry[1]));
+  const {data,loading,error} = useResource<{items:Array<Content & {capturedAt:number|null;handle:string}>;count:number}>('/contents?'+params,version);
+  return <section className="panel accounts-overview">
+    <div className="panel-title"><div><h2>{t('Im Zeitraum veröffentlichte Videos','Videos published in the selected period')}</h2>
+      <p>{t('Kumulierte öffentliche Videozähler zum jeweiligen Abruf · Veröffentlichung und Erfassung in UTC.',
+        'Cumulative public video counters at collection time · publication and collection in UTC.')}</p></div></div>
+    <div className="table-scroll"><table><thead><tr><th>{t('Video','Video')}</th><th>{t('Datum','Date')}</th>
+      {(['views','likes','comments'] as const).map(metric => <th key={metric}>{metricLabel(metric,lang)}</th>)}</tr></thead>
+      <tbody>{data?.items.map(video => <tr key={video.id}><td><a href={video.url} target="_blank" rel="noreferrer"><b>{video.title}</b></a>
+        <small>{video.handle}</small></td><td>{video.published.slice(0,10)}{!!video.capturedAt &&
+          <small>{t('Stand','Collected')} · {new Date(video.capturedAt).toISOString().slice(0,10)}</small>}</td>
+        <td>{format(video.views,lang)}</td><td>{format(video.likes,lang)}</td><td>{format(video.comments,lang)}</td></tr>)}
+        {!data?.items.length && <tr><td colSpan={5} className="table-empty">{error || (loading ? t('Lädt …','Loading…')
+          : t('Keine gespeicherten öffentlichen Videos aus diesem Veröffentlichungszeitraum','No saved public videos published in this period'))}</td></tr>}
+      </tbody></table></div>
+    {(page > 1 || (data?.count ?? 0) > 30) && <div className="inline pagination">
+      <button className="button secondary" disabled={page === 1} onClick={() => setPage(page-1)}>{t('Zurück','Previous')}</button>
+      <span>{page} / {Math.max(1,Math.ceil((data?.count ?? 0)/30))}</span>
+      <button className="button secondary" disabled={(data?.count ?? 0) <= page*30} onClick={() => setPage(page+1)}>{t('Weiter','Next')}</button>
+    </div>}
+  </section>;
+}
+
+export function Dashboard({data,lang,t,onNav,search,version}:{data?:Analysis;lang:Language;t:Translate;onNav:(page:string)=>void;search:string;version:number}) {
   const [selected,setSelected] = useState<Metric[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('tracker-kpis') || 'null');
@@ -140,7 +168,8 @@ export function Dashboard({data,lang,t,onNav,search}:{data?:Analysis;lang:Langua
   const baseline = data ? dailyBaseline(data.summary[active]) : null;
   const dailyMetrics = [...new Set<Metric>(['views','clicks','likes','subscribersGained','impressions',...selected])]
     .filter(metric => metrics[metric][2] === 'flow');
-  const publicMonitoring = data?.publicMonitoring.length ? <PublicMonitoring data={data} lang={lang} t={t} search={search}/> : null;
+  const publicMonitoring = data?.publicMonitoring.length ? <><PublicMonitoring data={data} lang={lang} t={t} search={search}/>
+    <PublicVideoTable key={JSON.stringify([data.query,search])} query={data.query} lang={lang} t={t} search={search} version={version}/></> : null;
   if (publicMonitoring && !data?.accounts.length) return publicMonitoring;
   return <>
     <div className="section-title"><h2>{t('Kennzahlen im Überblick','Key metrics')}</h2><button className="text-btn" onClick={() => setEdit(true)}><Settings2 size={16}/>{t('Anpassen','Customize')}</button></div>

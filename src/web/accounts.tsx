@@ -273,17 +273,17 @@ export function ContentPage({state,t,lang,operate,query,search,version,analysis}
   const [sort,setSort] = useState('views');
   const [page,setPage] = useState(1);
   const [add,setAdd] = useState(false);
-  const [detail,setDetail] = useState<(Content & {platform:Platform;customer:string;monitoring?:number})>();
+  const [detail,setDetail] = useState<(Content & {platform:Platform;customer:string;monitoring?:number;capturedAt?:number|null})>();
   const url = new URLSearchParams(Object.entries({start:query.start,end:query.end,customerId:query.customerId,accountId:query.accountId,
     customerGroup:query.customerGroup,platform:query.platform,search,sort,page:String(page)}).filter((entry): entry is [string,string] => !!entry[1]));
-  const {data,error} = useResource<{items:Array<Content & {platform:Platform;customer:string;monitoring?:number}>;count:number}>('/contents?'+url,version);
+  const {data,error} = useResource<{items:Array<Content & {platform:Platform;customer:string;monitoring?:number;capturedAt?:number|null}>;count:number}>('/contents?'+url,version);
   return <section className="panel section-panel">
     {analysis && (analysis.accounts.length > 0 || !analysis.publicMonitoring.length) && <div className="banner"><div><b>{t('Aufrufe im Zeitraum für die gewählten Accounts','Views in the period for the selected accounts')}</b>
       <small>{query.start} – {query.end} · {amount(analysis.summary.views,'views',lang)}</small></div>
       <Coverage stat={analysis.summary.views} t={t}/></div>}
     <div className="panel-title"><div><h2>{t('Inhaltsranking nach Lebenszeitstand','Content ranking by lifetime totals')}</h2>
-      <p>{t('Das Datum filtert Veröffentlichungen. Die Tabelle zeigt den zuletzt erfassten Lebenszeitstand je Inhalt.',
-        'The date filters publications. The table shows each item’s last recorded lifetime totals.')}</p></div>
+      <p>{t('Der Zeitraum filtert nach Veröffentlichung (UTC). Die Zahlen sind kumulierte Stände zum angegebenen Abrufdatum.',
+        'The date filters publication (UTC). The numbers are cumulative totals as of the collection date shown.')}</p></div>
       <div className="inline"><select value={sort} aria-label={t('Sortierung','Sort by')} onChange={event => {setSort(event.target.value);setPage(1);}}>
         {(['views','likes','comments','shares'] as const).map(key => <option value={key} key={key}>{metricLabel(key,lang)}</option>)}
         <option value="published">{t('Veröffentlichung','Published')}</option></select>
@@ -293,7 +293,8 @@ export function ContentPage({state,t,lang,operate,query,search,version,analysis}
       {(['views','likes','comments','shares'] as const).map(key => <th key={key}>{metricLabel(key,lang)} {t('gesamt','total')}</th>)}</tr></thead><tbody>
       {(data?.items ?? []).map(item => <tr key={item.id}><td><button className="text-btn content-title" onClick={() => setDetail(item)}>{item.title}<ChevronRight size={14}/></button><small>{item.kind} · {item.customer}</small></td>
         <td><div className="inline"><PlatformIcon platform={item.platform}/><div>{item.platform}
-          {!!item.monitoring && <small>{t('Öffentliches Monitoring','Public monitoring')}</small>}</div></div></td><td>{item.published.slice(0,10)}</td>
+          {!!item.monitoring && <small>{t('Öffentliches Monitoring','Public monitoring')}</small>}</div></div></td><td>{item.published.slice(0,10)}
+          {!!item.capturedAt && <small>{t('Stand','Collected')} · {new Date(item.capturedAt).toISOString().slice(0,10)}</small>}</td>
         {(['views','likes','comments','shares'] as const).map(key => <td key={key}>{format(item[key],lang)}</td>)}</tr>)}
       {!data?.items.length && <tr><td className="table-empty" colSpan={7}>{t('Keine Inhalte im ausgewählten Zeitraum','No content in the selected range')}</td></tr>}
     </tbody></table></div>
@@ -304,6 +305,9 @@ export function ContentPage({state,t,lang,operate,query,search,version,analysis}
       <p><b>{t('Zuletzt erfasster Lebenszeitstand','Last recorded lifetime totals')}</b></p>
       <dl className="detail-grid">{(['views','likes','comments','shares'] as const).map(key => <div key={key}><dt>{metricLabel(key,lang)}</dt><dd>{format(detail[key],lang)}</dd></div>)}</dl>
       {!detail.monitoring && <ContentSamples contentId={detail.id} t={t} lang={lang} version={version}/>}
+      {!!detail.monitoring && <p className="muted">{t('Die öffentliche API liefert den kumulierten Videostand beim Abruf. Historische Tageszahlen pro Video sind dafür nicht verfügbar.',
+        'The public API returns cumulative video totals at collection time. Historical daily counts per video are unavailable in this mode.')}</p>}
+      {detail.platform === 'YouTube' && <YouTubeVideoDetails id={detail.id} t={t} version={version}/>}
       {isSafeUrl(detail.url) && <a className="button secondary" href={detail.url} target="_blank" rel="noreferrer"><ExternalLink size={16}/>{t('Auf Plattform ansehen','Open on platform')}</a>}</Dialog>}
     {add && <Dialog title={t('Inhalt erfassen','Record content')} onClose={() => setAdd(false)}><form className="form-grid" onSubmit={async event => {
       const data = form(event);
@@ -320,6 +324,13 @@ export function ContentPage({state,t,lang,operate,query,search,version,analysis}
       <button className="button primary wide">{t('Speichern','Save')}</button>
     </form></Dialog>}
   </section>;
+}
+
+function YouTubeVideoDetails({id,t,version}:{id:string;t:Translate;version:number}) {
+  const {data} = useResource<{details:Record<string,unknown>|null}>('/contents/'+id+'/youtube',version);
+  if (!data?.details || !Object.keys(data.details).length) return null;
+  return <details className="audit"><summary>{t('Weitere YouTube-Metadaten','Additional YouTube metadata')}</summary>
+    <pre className="metadata-value">{JSON.stringify(data.details,null,2)}</pre></details>;
 }
 
 function ContentSamples({contentId,t,lang,version}:{contentId:string;t:Translate;lang:Language;version:number}) {
@@ -358,7 +369,8 @@ function ChooseAuthorizedAccount({id,state,t,operate,close}:{id:string;state:Sta
   </Dialog>;
 }
 
-function PublicYouTubeDialog({customers,t,operate,close}:{customers:Customer[];t:Translate;operate:Operate;close:()=>void}) {
+function PublicYouTubeDialog({customers,t,operate,close,onAdded}:{customers:Customer[];t:Translate;operate:Operate;close:()=>void;
+    onAdded:(id:string,channel:PublicChannel)=>void}) {
   const [busy,setBusy] = useState(false);
   const [results,setResults] = useState<PublicChannel[]>();
   const [customerId,setCustomerId] = useState(customers.length === 1 ? customers[0].id : '');
@@ -380,8 +392,11 @@ function PublicYouTubeDialog({customers,t,operate,close}:{customers:Customer[];t
     {results && <div className="stack">{results.map(channel => <button key={channel.id} type="button" className="button secondary"
       disabled={busy || !customerId} onClick={async () => {
         setBusy(true);
-        const saved = await operate(() => api('/monitoring/youtube','POST',{customerId,channelId:channel.id}),t('Öffentlicher Kanal hinzugefügt','Public channel added'));
-        if (saved) close();
+        let id:string|undefined;
+        const saved = await operate(async () => {
+          ({id} = await api<{id:string}>('/monitoring/youtube','POST',{customerId,channelId:channel.id,deferUploads:true}));
+        },t('Öffentlicher Kanal hinzugefügt','Public channel added'));
+        if (saved && id) {close();onAdded(id,channel);}
         else setBusy(false);
       }}><ProfileIcon platform="YouTube" photo={channel.photo}/><span>{channel.label}<small>{channel.id}</small></span><Plus size={16}/></button>)}</div>}
   </Dialog>;
@@ -392,11 +407,10 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
   const [quickCustomer,setQuickCustomer] = useState(() => new URLSearchParams(location.search).get('connectCustomer') ?? '');
   const [openConnect,setOpenConnect] = useState(!!quickCustomer);
   const [openPublic,setOpenPublic] = useState(false);
-  const [publicSync,setPublicSync] = useState<string>();
   const [pending,setPending] = useState(() => new URLSearchParams(location.search).get('chooseAccount'));
   const [disconnect,setDisconnect] = useState<Account>();
   const [logs,setLogs] = useState<string>();
-  const [syncAccount,setSyncAccount] = useState<Account>();
+  const [syncAccount,setSyncAccount] = useState<Pick<Account,'id'|'platform'|'handle'|'monitoring'|'connectionLabel'>>();
   const [syncing,setSyncing] = useState(false);
   const [syncNotice,setSyncNotice] = useState('');
   const [syncProgress,setSyncProgress] = useState<HistoryProgress>();
@@ -406,15 +420,25 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
   const configured = state.supported.filter(provider => state.connectors[provider]);
   useEffect(() => {
     setSyncProgress(undefined);
-    if (!syncAccount || !syncing) return;
+    if (!syncAccount) return;
     let current = true;
-    const interval = setInterval(() => {
+    const poll = () => {
       void api<{progress:HistoryProgress|null}>('/accounts/'+syncAccount.id+'/sync-progress').then(({progress}) => {
-        if (current && progress) setSyncProgress(progress);
+        if (current) setSyncProgress(progress ?? undefined);
       }).catch(() => undefined);
-    },400);
+    };
+    poll();
+    const interval = syncing ? setInterval(poll,400) : undefined;
     return () => {current = false;clearInterval(interval);};
   },[syncAccount,syncing]);
+  const runPublicSync = async (account:NonNullable<typeof syncAccount>) => {
+    setSyncAccount(account);
+    setSyncNotice('');
+    setSyncing(true);
+    const ok = await operate(() => api('/accounts/'+account.id+'/sync','POST',{}),t('Momentaufnahme gespeichert','Snapshot saved'));
+    if (ok) setSyncNotice(t('Kanalstand und Uploads wurden aktualisiert.','Channel snapshot and uploads were updated.'));
+    setSyncing(false);
+  };
   const begin = async (path:string,body:object) => {
     if (authorizing) return;
     setAuthorizing(true);
@@ -454,12 +478,8 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
             {configured.includes(account.platform) && (account.monitoring || !account.connectionStatus || account.connectionStatus === 'reauthorize') &&
               <button className="button secondary small-btn" disabled={!local || authorizing} onClick={() => void begin('/accounts/'+account.id+'/connect',{})}>
                 {account.connectionStatus === 'reauthorize' ? t('Erneut anmelden','Sign in again') : t('Account verbinden','Connect account')}</button>}
-            {!!account.monitoring && <button className="button secondary small-btn" disabled={!state.youtubeMonitoring || publicSync === account.id}
-              onClick={async () => {
-                setPublicSync(account.id);
-                await operate(() => api('/accounts/'+account.id+'/sync','POST',{}),t('Momentaufnahme gespeichert','Snapshot saved'));
-                setPublicSync(undefined);
-              }}><RefreshCw size={15}/>{t('Jetzt abrufen','Sync now')}</button>}
+            {!!account.monitoring && <button className="button secondary small-btn" disabled={!state.youtubeMonitoring || syncing}
+              onClick={() => void runPublicSync(account)}><RefreshCw size={15}/>{t('Jetzt abrufen','Sync now')}</button>}
             {!account.monitoring && account.connectionStatus && <>{account.connectionStatus !== 'reauthorize' && <button className="button secondary small-btn"
               onClick={() => {setSyncNotice('');setSyncAccount(account);}}><RefreshCw size={15}/>{t('Jetzt abrufen','Sync now')}</button>}
             <button className="icon-btn" title={t('Verbindung trennen','Disconnect')} onClick={() => setDisconnect(account)}><X size={16}/></button></>}
@@ -469,11 +489,16 @@ export function ConnectionsPage({state,t,operate,query,version}:Props) {
           'Connect an account to a customer profile.')}</td></tr>}
       </tbody></table></div>
     </section>
-    {openPublic && <PublicYouTubeDialog customers={customers} t={t} operate={operate} close={() => setOpenPublic(false)}/>}
+    {openPublic && <PublicYouTubeDialog customers={customers} t={t} operate={operate} close={() => setOpenPublic(false)}
+      onAdded={(id,channel) => void runPublicSync({id,platform:'YouTube',handle:channel.id,connectionLabel:channel.label,monitoring:1})}/>}
     {syncAccount && <Dialog title={t('Daten abrufen','Sync data')} onClose={() => {if (!syncing) setSyncAccount(undefined);}}>
       <p>{syncAccount.connectionLabel || syncAccount.handle} · {syncAccount.platform}</p>
       <HistoryState state={syncProgress} t={t}/>
-      {syncNotice ? <p role="status">{syncNotice}</p> : <form className="form-grid" onSubmit={async event => {
+      {syncNotice ? <p role="status">{syncNotice}</p> : syncAccount.monitoring ? <button className="button primary"
+        disabled={syncing}
+        onClick={() => void runPublicSync(syncAccount)}><RefreshCw size={15}/>{syncing ? t('Ruft ab …','Syncing…')
+          : syncProgress?.uploads?.paused ? t('Abruf fortsetzen','Resume sync') : t('Abruf starten','Start sync')}</button>
+        : <form className="form-grid" onSubmit={async event => {
         const values = form(event);
         setSyncing(true);
         const ok = await operate(async () => {

@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import type { Content, PublicChannel, PublicSnapshot } from '../shared/model.ts';
+import type { PublicChannel, PublicSnapshot } from '../shared/model.ts';
 
-type Read = <T>(resource:string,query:Record<string,string>)=>Promise<T>;
+export type Read = <T>(resource:string,query:Record<string,string>)=>Promise<T>;
 export const channelIdPattern = /^UC[A-Za-z0-9_-]{22}$/;
 const videoIdPattern = /^[A-Za-z0-9_-]{11}$/;
 const stamp = z.iso.datetime({offset:true});
@@ -33,7 +33,7 @@ type Snippet = {title?:string;publishedAt?:string;channelId?:string;thumbnails?:
 type Channel = {id?:string;snippet?:Snippet;status?:{privacyStatus?:string};
   statistics?:{viewCount?:string;subscriberCount?:string;hiddenSubscriberCount?:boolean;videoCount?:string};
   contentDetails?:{relatedPlaylists?:{uploads?:string}}};
-type Video = {id?:string;snippet?:Snippet;status?:{privacyStatus?:string};
+type Video = Record<string,unknown> & {id?:string;snippet?:Snippet;status?:{privacyStatus?:string};
   statistics?:{viewCount?:string;likeCount?:string;commentCount?:string}};
 
 const publicPhoto = (value:string|undefined) => {
@@ -96,27 +96,4 @@ export async function readYouTubePublicChannel(read:Read,id:string) {
   };
   return {...channel,createdAt,counts,hiddenSubscribers:item?.statistics?.hiddenSubscriberCount,
     uploads:item?.contentDetails?.relatedPlaylists?.uploads};
-}
-
-export async function readYouTubePublicUploads(read:Read,channelId:string,playlist:string|undefined) {
-  if (!playlist) return [];
-  const {items} = await read<{items?:Array<{contentDetails?:{videoId?:string}}>}>('playlistItems',{
-    part:'contentDetails',playlistId:playlist,maxResults:'50',fields:'items(contentDetails(videoId))',
-  });
-  const ids = [...new Set((items ?? []).flatMap(item => {
-    const id = item.contentDetails?.videoId;
-    return id && videoIdPattern.test(id) ? [id] : [];
-  }))].slice(0,50);
-  if (!ids.length) return [];
-  const body = await read<{items?:Video[]}>('videos',{
-    part:'snippet,statistics,status',id:ids.join(','),
-    fields:'items(id,snippet(title,publishedAt,channelId),statistics(viewCount,likeCount,commentCount),status(privacyStatus))',
-  });
-  return (body.items ?? []).flatMap(({id,snippet,statistics,status}):Array<Omit<Content,'id'|'accountId'>&{externalId:string}> => {
-    if (!id || !ids.includes(id) || status?.privacyStatus !== 'public' || snippet?.channelId !== channelId
-      || !snippet.title || !stamp.safeParse(snippet.publishedAt).success) return [];
-    return [{externalId:id,title:snippet.title,kind:'Video',published:snippet.publishedAt!,
-      url:'https://www.youtube.com/watch?v='+id,views:counter(statistics?.viewCount),likes:counter(statistics?.likeCount),
-      comments:counter(statistics?.commentCount),shares:null}];
-  });
 }
